@@ -6,6 +6,11 @@
 //! transcripts and nothing proxies CLI traffic. Only Ensemble writes notes: a
 //! person corrects one by sharing the correction.
 //!
+//! Ensemble makes the knowledge; it does not own it. The vault is plain
+//! Markdown in Git that people read, in Obsidian or anything else, and may
+//! take anywhere: the hub pushes it, whole, to the repository the admin
+//! chose, after each commit.
+//!
 //! The vault (`vault`) keeps each share as it arrived. A share is checked for
 //! secrets first (`secrets`), because the vault is a git repository and a key
 //! in it would stay in the history. The pipeline (`pipeline`) turns shares into
@@ -30,7 +35,7 @@ pub mod secrets;
 pub mod vault;
 
 pub use pipeline::{PIPELINE_VERSION, Step};
-pub use vault::{Audience, Note, Processed, Share, Vault, Visibility};
+pub use vault::{Audience, Note, Processed, Pushed, Share, Vault, Visibility};
 
 /// How often the worker looks for new shares.
 const POLL: Duration = Duration::from_secs(5);
@@ -129,6 +134,8 @@ pub struct Run {
     pub done: Vec<Processed>,
     /// Why it stopped with shares still pending, when no model could be used.
     pub waiting: Option<String>,
+    /// The push of the vault after, when one was made.
+    pub pushed: Option<Pushed>,
 }
 
 impl Memory {
@@ -199,10 +206,20 @@ impl Memory {
     pub fn distill(&self) -> Result<Run, String> {
         let vault = self.vault();
         let _lock = self.lock()?;
-        if outdated(&vault) {
-            return self.rebuild_held(&vault);
-        }
-        self.distill_held(&vault, true)
+        let mut run = match outdated(&vault) {
+            true => self.rebuild_held(&vault)?,
+            false => self.distill_held(&vault, true)?,
+        };
+        run.pushed = self.push();
+        Ok(run)
+    }
+
+    /// Push the vault to the repository the knowledge base's settings name,
+    /// when they name one and it has a commit that was not pushed there: how
+    /// it went, kept beside the vault's lock for `knowledge status`.
+    pub fn push(&self) -> Option<Pushed> {
+        let url = self.knowledge().remote.clone()?;
+        self.vault().push(&url)
     }
 
     fn distill_held(&self, vault: &Vault, commit: bool) -> Result<Run, String> {
@@ -224,7 +241,9 @@ impl Memory {
     pub fn rebuild(&self) -> Result<Run, String> {
         let vault = self.vault();
         let _lock = self.lock()?;
-        self.rebuild_held(&vault)
+        let mut run = self.rebuild_held(&vault)?;
+        run.pushed = self.push();
+        Ok(run)
     }
 
     /// Ask the process that distills this vault, a running hub, to rebuild
@@ -272,13 +291,16 @@ impl Memory {
     /// Distill shares as they arrive, until `stop` is set. Another process
     /// that holds the vault does this already, and then this returns at once.
     /// `say` gets one line per share, and one when it starts waiting for a
-    /// model. A rebuild asked with [`ask_rebuild`](Self::ask_rebuild) clears
+    /// model. What it commits is [pushed](Self::push), when the settings
+    /// name a repository; `say` gets a line when a push fails, and when one
+    /// works again. A rebuild asked with [`ask_rebuild`](Self::ask_rebuild) clears
     /// the notes, which are then made again as shares are: one at a time, as
     /// a model can be used, and on from there when the process starts again.
     pub fn work(&self, stop: &AtomicBool, say: &(dyn Fn(&str) + Sync)) {
         let vault = self.vault();
         let Ok(_lock) = self.lock() else { return };
         let mut said_waiting = false;
+        let (mut push_failed, mut next_push) = (false, Instant::now());
         while !stop.load(Ordering::Relaxed) {
             let mut pause = POLL;
             // Asked, or the notes are of another pipeline version.
@@ -331,6 +353,32 @@ impl Memory {
                         say(&format!("knowledge: share {}: {e}", share.id));
                         pause = RETRY;
                         break;
+                    }
+                }
+            }
+            // After what this pass committed; a failure is said once, and
+            // tried again a while later.
+            if Instant::now() >= next_push
+                && let Some(pushed) = self.push()
+            {
+                match &pushed.error {
+                    None if push_failed => {
+                        say(&format!(
+                            "knowledge: pushed the vault to {} again",
+                            pushed.url
+                        ));
+                        push_failed = false;
+                    }
+                    None => {}
+                    Some(e) => {
+                        if !push_failed {
+                            say(&format!(
+                                "knowledge: cannot push the vault to {}: {e}",
+                                pushed.url
+                            ));
+                        }
+                        push_failed = true;
+                        next_push = Instant::now() + RETRY;
                     }
                 }
             }

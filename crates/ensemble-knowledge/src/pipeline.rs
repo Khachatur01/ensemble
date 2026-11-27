@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 
 /// The pipeline's version. When a log line names another one, the notes are
 /// made again from every share: how a new note format rebuilds them.
-pub const PIPELINE_VERSION: u32 = 2;
+pub const PIPELINE_VERSION: u32 = 3;
 
 /// The kinds of item a share may hold.
 pub const KINDS: [&str; 7] = [
@@ -949,6 +949,47 @@ mod tests {
     }
 
     #[test]
+    fn what_is_distilled_is_pushed_to_the_repository_the_settings_name() {
+        let tmp = TempDir::new();
+        let server = model_server(&["small"], &[TWO_ITEMS]);
+        let remote = tmp.0.join("vault.git");
+        std::process::Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&remote)
+            .status()
+            .unwrap();
+        let mut settings = crate::tests::settings_on(&server.url);
+        settings.vault_remote = Some(remote.to_string_lossy().into_owned());
+        let hub = settings
+            .resolve(
+                &ensemble_core::state::HubDir::new(&tmp.0),
+                &std::collections::BTreeMap::new(),
+            )
+            .unwrap();
+        let m = Memory::new(&hub, None);
+        m.vault().init().unwrap();
+        m.share(None, Visibility::Hub, "a", "x").unwrap();
+        let run = m.distill().unwrap();
+        let pushed = run.pushed.expect("pushed");
+        assert_eq!(pushed.error, None);
+        let there = std::process::Command::new("git")
+            .args(["ls-tree", "-r", "--name-only", crate::vault::BRANCH])
+            .current_dir(&remote)
+            .output()
+            .unwrap();
+        let there = String::from_utf8_lossy(&there.stdout);
+        for file in [
+            "README.md",
+            "index/facts.md",
+            "notes/shop-port.md",
+            ".ensemble/log.jsonl",
+        ] {
+            assert!(there.contains(file), "{file}: {there}");
+        }
+        assert_eq!(m.distill().unwrap().pushed, None, "nothing new");
+    }
+
+    #[test]
     fn notes_of_another_pipeline_version_are_made_again_from_every_share() {
         let tmp = TempDir::new();
         let server = model_server(&["small"], &[TWO_ITEMS]);
@@ -960,7 +1001,7 @@ mod tests {
         let mut line = vault.log().pop().unwrap();
         line.pipeline = PIPELINE_VERSION - 1;
         std::fs::write(
-            vault.root().join("log.jsonl"),
+            vault.root().join(".ensemble/log.jsonl"),
             format!("{}\n", serde_json::to_string(&line).unwrap()),
         )
         .unwrap();

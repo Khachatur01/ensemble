@@ -71,6 +71,7 @@ code { background: var(--code); padding: 0.1em 0.35em; border-radius: 4px; }
 .muted { color: var(--muted); }
 .loading { color: var(--muted); }
 .error { color: var(--danger); }
+.warning { border-left: 3px solid var(--warn); padding-left: 0.7rem; }
 .notice { padding: 0.8rem 1rem; border: 1px solid var(--warn); border-radius: 8px; }
 .crumbs { color: var(--muted); margin: 0; }
 

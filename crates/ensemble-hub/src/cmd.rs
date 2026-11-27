@@ -491,6 +491,9 @@ fn knowledge(ctx: &Ctx, command: KnowledgeCommand) -> Result<ExitCode, String> {
                 }
             );
         }
+        if let Some(pushed) = &run.pushed {
+            println!("{}", pushed_line(pushed));
+        }
         match &run.waiting {
             Some(why) => {
                 println!("stopped: no model could be used: {why}");
@@ -512,6 +515,11 @@ fn knowledge(ctx: &Ctx, command: KnowledgeCommand) -> Result<ExitCode, String> {
             );
             println!("notes: {}", vault.notes().len());
             println!("in review/: {}", vault.review_count());
+            match (&memory.knowledge().remote, vault.pushed()) {
+                (None, _) => println!("pushed to: nowhere"),
+                (Some(url), Some(last)) if &last.url == url => println!("{}", pushed_line(&last)),
+                (Some(url), _) => println!("pushed to: {url}, not yet"),
+            }
             Ok(ExitCode::SUCCESS)
         }
         KnowledgeCommand::Distill => Ok(report(&memory.distill()?)),
@@ -535,5 +543,20 @@ fn knowledge(ctx: &Ctx, command: KnowledgeCommand) -> Result<ExitCode, String> {
             }
             Ok(report(&memory.rebuild()?))
         }
+    }
+}
+
+/// How the vault's last push went, as one line.
+fn pushed_line(pushed: &ensemble_knowledge::Pushed) -> String {
+    let commit = &pushed.commit[..pushed.commit.len().min(12)];
+    match &pushed.error {
+        None => format!(
+            "pushed to: {}, commit {commit}, at {}",
+            pushed.url, pushed.at
+        ),
+        Some(e) => format!(
+            "pushed to: {}, failed at {} (commit {commit}): {e}",
+            pushed.url, pushed.at
+        ),
     }
 }

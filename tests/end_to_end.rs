@@ -3254,6 +3254,47 @@ fn an_admin_chooses_the_hubs_models_integrations_roles_and_sign_up_by_what_they_
         "{}",
         yaml()
     );
+
+    // Where the vault is pushed: a repository that can be reached, with the
+    // warning that private notes go there too, then nowhere.
+    assert!(ok(&["knowledge", "status"]).contains("pushed to: nowhere"));
+    let missing = s.0.join("missing.git");
+    let out = run(&["knowledge", "remote", &missing.to_string_lossy()]);
+    assert!(
+        stderr_of(&out).contains("cannot reach"),
+        "{}",
+        stderr_of(&out)
+    );
+    let out = run(&[
+        "knowledge",
+        "remote",
+        "https://ana:pw@git.example.org/v.git",
+    ]);
+    assert!(
+        stderr_of(&out).contains("has a password in it"),
+        "{}",
+        stderr_of(&out)
+    );
+    let remote = s.0.join("vault.git");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&remote)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let url = remote.to_string_lossy().into_owned();
+    let said = ok(&["knowledge", "remote", &url]);
+    assert!(said.contains("private notes"), "{said}");
+    assert_eq!(yaml()["vault_remote"], json!(url));
+    let status = ok(&["knowledge", "status"]);
+    assert!(
+        status.contains(&format!("pushed to: {url}, not yet")),
+        "{status}"
+    );
+    ok(&["knowledge", "remote", "--off"]);
+    assert!(yaml()["vault_remote"].is_null(), "{}", yaml());
 }
 
 #[test]

@@ -134,7 +134,7 @@ and the runner on none of the hub's alone: `ensemble-knowledge` and
 | `ensemble-config` | the settings of the hub and the runner | the resolved providers and model lists, and settings that do not resolve (`lib.rs`); the environment, and the variables Ensemble names for keys it keeps (`env.rs`); the hub's settings as kept, `HubSettings`, and resolved (`hub.rs`); the runner's, `RunnerSettings` (`runner.rs`), with its harnesses (`harness.rs`); their ANN pool, its providers and the models they serve, as kept and resolved, and a model named in a setting checked to be one of it that is on and of the right kind (`ann.rs`); the hub's task picker, its decision models, questions, effects and templates (`picker.rs`); kept settings as operations change them, each change checked and kept with who made it (`kept.rs`) |
 | `ensemble-backends` | talking to the providers of the ANN pool | one chat request in the server's own format (`chat.rs`); which models a provider serves, and what each is, as Ollama says or Ensemble knows (`models.rs`), from a catalog of known families and sizes (`catalog.rs`); the operations on the pool, `provider.*` and `model.*`, for the hub and the runner (`ops.rs`); the first usable model of a `try` list (`resolve.rs`); texts as vectors (`embed.rs`); a stand-in server for tests (`testing.rs`) |
 | `ensemble-store` | Turso files | the hub's `database.db`, opened for each read or change, with the tables of `ensemble-hub`, and any other Turso file, such as the vault's cache of vectors (`lib.rs`); the settings of a hub or a runner as typed rows (a row of settings; the ANN pool's providers and models, roles, the models used and the task tracker's integrations), the audit log of their changes, and the keys sealed by `master.key`, the runner's in a `database.db` of its own with only its tables (`kept.rs`) |
-| `ensemble-knowledge` | the hub's knowledge, the hub's alone | the vault, a git repository (`vault.rs`); the secret check (`secrets.rs`); shares into notes (`pipeline.rs`); BM25 search (`search.rs`); notes by meaning, with their vectors in `.ensemble/embeddings.db` (`meaning.rs`); `Memory`, the `share` and `recall` tools, the background distiller, and the `KnowledgeAccess` trait (`lib.rs`); the intake filter, which collects and filters what a `Feed` brings in without anyone sharing it on purpose, before it becomes a share (`intake.rs`) |
+| `ensemble-knowledge` | the hub's knowledge, the hub's alone | the vault, a git repository that explains itself, and its push to the repository the admin names (`vault.rs`); the secret check (`secrets.rs`); shares into notes (`pipeline.rs`); BM25 search (`search.rs`); notes by meaning, with their vectors in `knowledge/embeddings.db`, beside the vault (`meaning.rs`); `Memory`, the `share` and `recall` tools, the background distiller, and the `KnowledgeAccess` trait (`lib.rs`); the intake filter, which collects and filters what a `Feed` brings in without anyone sharing it on purpose, before it becomes a share (`intake.rs`) |
 | `ensemble-link` | what the runner and the hub share of the link | the frames of the link (`protocol.rs`); bytes as text, for a model's answer (`base64.rs`); the runner's side, `Connection` and `Link`, one reconnecting, which says who its token is, and signing in without a token, for one (`client.rs`); the token file (`tokens.rs`) |
 | `ensemble-agents` | running a task once | the harnesses (`external/`): `claude_code.rs`, `opencode.rs`, `codex.rs`, `builtin.rs`, the subprocess runner (`process.rs`) and gates (`gate.rs`); how one run is started, its fixed tools and permissions (`spec.rs`); the runner's means, its pairs of a harness and an LLM, the pair the hub chose taken while free, and what is busy (`means.rs`); a git worktree per task (`worktree.rs`); the router: a run of the pair taken, recorded (`router.rs`) |
 | `ensemble-tasks` | the work a runner does | tickets and tasks as the hub has them, with where choosing their worker stands and the decisions (`tasks.rs`); how they are leased and given back: the `Board` trait, a runner's `RemoteBoard`, over the link, for its account, and the tasks offered to a runner in every project (`board.rs`); what a runner keeps of its runs (`runs.rs`); the worker that runs the tasks the hub offers it of a repository on the pair the hub chose, a run whose gate failed handed back to be chosen for again (`queue.rs`); one run and what it came to (`delegation.rs`) |
@@ -196,7 +196,8 @@ the other's (`ensemble_core::state`'s `HubDir` and `RunnerDir`):
 
 `<hash>` is a hash of the whole path, so two folders of one name are kept
 apart. The knowledge vault is the one thing a hub keeps in its own directory:
-it is meant to be read, in Obsidian or anything that reads Markdown.
+it is meant to be read, in Obsidian or anything that reads Markdown, and may be
+pushed, whole, to a Git repository the admin names.
 
 ## How it runs at once
 
@@ -443,8 +444,19 @@ from.
 - **The vault** is a git repository: `shares/` as they arrived, never changed;
   `notes/`, one per topic, linked to related notes with `[[...]]`, which only
   the pipeline writes; `review/`, what the pipeline would not write;
-  `log.jsonl`. Notes are a product of the shares, so
+  `.ensemble/log.jsonl`. Notes are a product of the shares, so
   `ensemble-hub knowledge rebuild` makes them again from scratch.
+  `README.md`, what the vault is and how it is laid out, and `index/`, the
+  notes of each kind, are a product of the notes, written again at each
+  commit (`Vault::commit`), so the vault is understood with no Ensemble.
+- **The push**: with `vault_remote` in the settings, the distiller pushes
+  the vault to its branch `main` after what it commits (`Memory::push`,
+  `Vault::push`), with `git` that never waits for a password, never
+  forced; how the last push went is kept in `.git/ensemble-pushed.json`, for
+  `knowledge status`, and a failure is said once in the hub's log and tried
+  again a minute later. `knowledge.remote` checks the URL has no password
+  in it and asks the repository whether it can be reached
+  (`vault::reachable`).
 - **The pipeline** distills with the hub's own `knowledge.distill` models, by
   one chat request per step, with no tools. Shared text goes between markers
   with a nonce, an answer must be the JSON asked for, and anything else goes
@@ -1114,6 +1126,32 @@ server keeps one organization vault, and every member's share goes there;
 personal knowledge lives in the person's own hub, which is a different hub.
 (Decided 2026-11-11.)
 
+### Who owns it
+
+Ensemble makes the knowledge; it does not own it. (Decided 2026-11-27.)
+The vault is human readable so that people may take it to any other tool
+and use it as they want, and explore it easily, in Obsidian for one. People
+do not edit it as a rule, and let Ensemble keep working on it, so nothing
+is built for hand edits: a note changed by hand is written over when the
+notes are made again. So:
+
+- The vault explains itself: its `README.md` says what every file and field
+  is, `index/<kind>.md` lists the notes of each kind, both written again
+  from the notes at each commit, and links are what Obsidian and Git forges
+  follow (a note's `sources` link its shares). Ensemble's own files are in
+  `.ensemble/`.
+- The hub pushes the whole vault to the Git repository its admin names
+  (`vault_remote`), after each commit, to its branch `main`. Where it goes is
+  the admin's responsibility: the whole vault goes, every account's private
+  notes and shares included, which Ensemble warns of and never filters or
+  refuses. The hub's computer signs in with its own SSH keys or Git
+  credential helper; a password in the URL is refused, as every admin sees
+  the settings. The push is one way and never forced: nothing comes back
+  from the repository, and commits there the vault has not make it fail
+  rather than be lost.
+
+(Built: see step 33 of the build order.)
+
 ### What feeds it
 
 - **Conversations in a user's own CLI are shared only when the user asks.** The
@@ -1148,7 +1186,7 @@ Only the integrate step writes a vault. Agents and people propose: `share` and
 "remember this" are inputs to the same pipeline, never writes. Only the system
 writes notes, so there are no edit conflicts: people read them (in Obsidian too)
 and correct one the way agents do, by sharing the correction. (Decided
-2026-11-10.) A novelty check confirms, skips or flags a contradiction instead of
+2026-11-10; the vault is still theirs to take anywhere: see "Who owns it".) A novelty check confirms, skips or flags a contradiction instead of
 duplicating. Text from a user's machine passes a privacy gate first: secret
 check, off-topic filter, exclusions, a pause switch. (Built: the secret check.)
 
@@ -1230,7 +1268,7 @@ first admin is made on the hub's computer with the CLI. (Decided 2026-11-11.)
 | MCP clients (Claude Code, Codex, OpenCode, claude.ai) | Their own login and model. The hub's MCP over HTTP, with a token as the API key: `share`, `recall`, tasks. Nothing of Ensemble installed. |
 | REST API | Apps, scripts and the web UI: what MCP offers, and administration. |
 | Web UI | `ensemble-ui`, optional and apart from the hub, a client of its REST API: tasks, runners, recall and share, the account, and for an admin the users and the settings. (Built; the review queue later.) |
-| Obsidian over Git | Direct read of the vaults; a correction is shared like any knowledge. (Works today.) |
+| Obsidian over Git, or any other tool | Direct read of the vault, on the hub's computer or from the repository it is pushed to; a correction is shared like any knowledge. (Built.) |
 | Task tracker | Assign an issue to a person and add the signal. (Built for markdown issues.) |
 | `ensemble-hub` CLI | Administration on the hub's computer. |
 
@@ -1646,7 +1684,18 @@ crate holds it today.
     14; a task that only needs an answer run on a model alone of a runner's
     pool, `model_alone`, the runners telling the hub those models, link
     protocol 15. Not yet: learning from what people chose.)
-33. Later: the task tracker's integrations with Jira, GitLab and GitHub;
+33. The vault portable: Ensemble makes the knowledge, it does not own it,
+    so the vault explains itself and goes wherever its admin says.
+    (Done: the vault's `README.md` and `index/<kind>.md`, written again
+    from the notes at each commit; a note's `sources` links to its shares,
+    and a review item to its share; the log in `.ensemble/`; pipeline 3;
+    `vault_remote` in the hub's settings, `knowledge remote`, checked for a
+    password in it and asked whether it can be reached, the whole vault
+    pushed to its branch `main` after each commit, one way and never
+    forced, how the last push went kept beside the vault's lock and shown
+    by `knowledge status`; the web UI's "Where the vault is pushed", with
+    its warning.)
+34. Later: the task tracker's integrations with Jira, GitLab and GitHub;
     integrations with Microsoft 365, Google and Telegram, the modules each
     serves designed then; a runner's operations from the hub, for its own
     account; the remaining goal operations (people, computers); chat.

@@ -352,6 +352,43 @@ fn the_intake_filter_is_one_of_the_hubs_models_and_the_admins_prompt() {
 }
 
 #[test]
+fn the_vault_is_pushed_to_any_repository_git_takes_with_no_password_in_it() {
+    let mut hub = hub_settings();
+    for url in [
+        "git@git.example.org:ana/vault.git",
+        "https://git.example.org/ana/vault.git",
+        "ssh://ana@git.example.org:2222/ana/vault.git",
+        "/srv/git/vault.git",
+    ] {
+        hub.vault_remote = Some(format!(" {url} "));
+        let resolved = hub
+            .resolve(&ensemble_core::state::HubDir::new("/h"), &env(&[]))
+            .unwrap();
+        assert_eq!(resolved.modules.knowledge.remote.as_deref(), Some(url));
+    }
+    for (url, wanted) in [
+        ("", "vault_remote: is empty"),
+        ("git@a:b c.git", "has a space in it"),
+        (
+            "https://ana:s3cret@git.example.org/v.git",
+            "has a password in it",
+        ),
+    ] {
+        hub.vault_remote = Some(url.into());
+        let said = hub_problems(&hub);
+        assert!(said.contains(wanted), "{url}: {said}");
+    }
+    hub.vault_remote = None;
+    let resolved = hub
+        .resolve(&ensemble_core::state::HubDir::new("/h"), &env(&[]))
+        .unwrap();
+    assert_eq!(
+        resolved.modules.knowledge.remote, None,
+        "it stays on the hub's computer"
+    );
+}
+
+#[test]
 fn a_tracker_integration_names_its_folder_and_label_and_each_its_own_folder() {
     let mut hub = hub_settings();
     let tracker = |dir: &str, label: &str| IntegrationSetting::LocalMarkdown {

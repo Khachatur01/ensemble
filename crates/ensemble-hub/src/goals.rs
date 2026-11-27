@@ -14,6 +14,7 @@
 //! | `knowledge.recall` | how much one recall returns |
 //! | `knowledge.intake-filter` | the models that collect and filter what arrives without being shared on purpose, and what is confidential, or none |
 //! | `knowledge.try-intake` | what the intake filter would leave of a text, shared nowhere |
+//! | `knowledge.remote` | the Git repository the whole vault is pushed to, private notes included, or none |
 //! | `tasks.tracker.list`, `tasks.tracker.add`, `tasks.tracker.remove` | the task tracker's integrations with trackers whose issues become tasks |
 //! | `role.set`, `role.remove` | what each role may do |
 //! | `registration.set` | whether people sign up, and how many may wait |
@@ -160,6 +161,23 @@ const INTAKE_FILTER: &[Field] = &[
     ),
     NO_CHECK,
 ];
+const REMOTE: &[Field] = &[
+    Field::text(
+        "url",
+        "The Git repository to push the vault to, as `git push` takes it, such as git@git.example.org:ana/vault.git; the hub's computer signs in with its SSH keys or Git credential helper.",
+    )
+    .positional(),
+    Field::new(
+        "off",
+        Kind::Flag,
+        "Push it nowhere: the vault stays on the hub's computer.",
+    ),
+    Field::new(
+        "no_check",
+        Kind::Flag,
+        "Do not ask the repository whether it can be reached now.",
+    ),
+];
 const TRY_INTAKE: &[Field] = &[Field::text(
     "text",
     "A text as an integration might bring it, such as a few messages of a chat.",
@@ -295,6 +313,15 @@ struct IntakeFilter {
     prompt: Option<String>,
     when_none: Option<String>,
     max_tokens: Option<u64>,
+    #[serde(default)]
+    off: bool,
+    #[serde(default)]
+    no_check: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Remote {
+    url: Option<String>,
     #[serde(default)]
     off: bool,
     #[serde(default)]
@@ -527,7 +554,60 @@ pub fn operations() -> Vec<Operation<HubContext>> {
             },
             |c: &HubContext, _: &Caller, input: TryIntake| try_intake(c, input),
         ),
+        operation(
+            Spec {
+                name: "knowledge.remote",
+                summary: "Choose the Git repository the whole vault is pushed to after each commit, private notes included, or none.",
+                access: ADMIN,
+                input: REMOTE,
+            },
+            |c: &HubContext, caller: &Caller, input: Remote| {
+                let change = changed(caller, "knowledge.remote", &input);
+                remote(c, input, change)
+            },
+        ),
     ]
+}
+
+fn remote(c: &HubContext, input: Remote, change: Change) -> Result<Value, Error> {
+    if input.off {
+        if input.url.is_some() {
+            return Err(Error::invalid("give a repository, or `off`, not both").on("off"));
+        }
+        if c.kept()?.read()?.vault_remote.is_none() {
+            return Ok(json!({ "said": "the vault is pushed nowhere" }));
+        }
+        return edit(
+            c,
+            change,
+            "the vault is pushed nowhere now; what was pushed stays where it is".into(),
+            |s| {
+                s.vault_remote = None;
+                Ok(())
+            },
+        );
+    }
+    let url = input
+        .url
+        .as_deref()
+        .map(str::trim)
+        .ok_or_else(|| Error::invalid("name the repository, or say `off`").on("url"))?;
+    ensemble_config::hub::check_remote(url).map_err(|why| Error::invalid(why).on("url"))?;
+    if !input.no_check {
+        ensemble_knowledge::vault::reachable(url)
+            .map_err(|why| Error::new(Code::Unavailable, why).on("url"))?;
+    }
+    edit(
+        c,
+        change,
+        format!(
+            "the vault is pushed to {url} after each commit. It holds every account's private notes and shares: keep that repository as private as the hub."
+        ),
+        |s| {
+            s.vault_remote = Some(url.to_string());
+            Ok(())
+        },
+    )
 }
 
 fn distill(c: &HubContext, input: Distill, change: Change) -> Result<Value, Error> {

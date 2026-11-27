@@ -1,26 +1,51 @@
-//! The vault: a git repository of text, laid out so a person can read it.
+//! The vault: a git repository of text, laid out so a person can read it, and
+//! take it to any other tool. Ensemble makes the knowledge; it does not own
+//! it.
 //!
 //! ```text
-//! shares/<yyyy>/<mm>/<id>.md   each share as it arrived; never changed
+//! README.md                    what the vault is and how it is laid out
+//! index/<kind>.md              the notes of each kind, by title
 //! notes/<slug>.md              written only by the pipeline
+//! shares/<yyyy>/<mm>/<id>.md   each share as it arrived; never changed
 //! review/<share-id>.md         what the pipeline would not write, and why
-//! log.jsonl                    one line per share the pipeline has processed
+//! .ensemble/log.jsonl          one line per share the pipeline has processed
 //! ```
 //!
 //! The notes are a product of the shares: a new note format rebuilds them from
-//! the shares instead of migrating them. Any session may add a share, writing
-//! one file at once; only the worker that holds the vault's lock runs `git`,
-//! so two processes never fight over git's index.
+//! the shares instead of migrating them. `README.md` and `index/` are a
+//! product of the notes, written again at each commit. Any session may add a
+//! share, writing one file at once; only the worker that holds the vault's
+//! lock runs `git`, so two processes never fight over git's index. The whole
+//! vault may be pushed to a repository the admin chose, one way: nothing is
+//! ever taken back from it.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::SystemTime;
 
 /// The author of every commit in a vault: only Ensemble writes one.
 const GIT_NAME: &str = "ensemble";
 const GIT_EMAIL: &str = "ensemble@localhost";
+
+/// The branch a vault is pushed to.
+pub const BRANCH: &str = "main";
+
+/// Beside the vault's lock, in `.git`: the last push and how it went.
+const PUSHED: &str = "ensemble-pushed.json";
+
+/// Each kind of note, the index of its notes and that index's title.
+const INDEXES: [(&str, &str, &str); 7] = [
+    ("decision", "decisions", "Decisions"),
+    ("fact", "facts", "Facts"),
+    ("how-to", "how-tos", "How-tos"),
+    ("lesson", "lessons", "Lessons"),
+    ("commitment", "commitments", "Commitments"),
+    ("preference", "preferences", "Preferences"),
+    ("ownership", "ownership", "Ownership"),
+];
 
 /// One vault, by its directory.
 #[derive(Debug, Clone)]
@@ -155,10 +180,24 @@ struct NoteHead {
     /// Whose a private note is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
+    /// `[[<share id>]]`, a link Obsidian and the like follow to the share.
     sources: Vec<String>,
     shared_by: Vec<String>,
     pipeline: u32,
     updated: String,
+}
+
+/// The last push of a vault, and how it went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pushed {
+    /// Where to.
+    pub url: String,
+    /// When it was tried.
+    pub at: String,
+    /// The commit it pushed, or tried to.
+    pub commit: String,
+    /// Why it failed; none when it was pushed.
+    pub error: Option<String>,
 }
 
 /// What the pipeline did with one share.
@@ -204,8 +243,17 @@ impl Vault {
         self.root.join("review")
     }
 
+    fn index_dir(&self) -> PathBuf {
+        self.root.join("index")
+    }
+
+    /// Ensemble's own files, apart from the knowledge.
+    fn own_dir(&self) -> PathBuf {
+        self.root.join(".ensemble")
+    }
+
     fn log_path(&self) -> PathBuf {
-        self.root.join("log.jsonl")
+        self.own_dir().join("log.jsonl")
     }
 
     /// Make the directory a git repository, unless it is one.
@@ -215,7 +263,7 @@ impl Vault {
         if self.exists() {
             return Ok(());
         }
-        self.git(&["init", "-q"])
+        self.git(&["init", "-q", "-b", BRANCH])
     }
 
     /// Keep a share, as it is, and give it an id. It is written in one step, so
@@ -323,7 +371,7 @@ impl Vault {
                 Audience::Only(person) => Some(person.clone()),
                 Audience::Hub => None,
             },
-            sources: note.sources.clone(),
+            sources: note.sources.iter().map(|id| format!("[[{id}]]")).collect(),
             shared_by: note.shared_by.clone(),
             pipeline: note.pipeline,
             updated: note.updated.clone(),
@@ -339,15 +387,8 @@ impl Vault {
         let dir = self.review_dir();
         fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let path = dir.join(format!("{}.md", share.id));
-        let mut text = fs::read_to_string(&path).unwrap_or_else(|_| {
-            format!(
-                "# {}\n\nShare: shares/{}/{}/{}.md\n",
-                share.title,
-                &share.id[0..4.min(share.id.len())],
-                share.id.get(4..6).unwrap_or("00"),
-                share.id
-            )
-        });
+        let mut text = fs::read_to_string(&path)
+            .unwrap_or_else(|_| format!("# {}\n\nShare: [[{}]]\n", share.title, share.id));
         text.push_str(&format!("\n## {why}\n\n{}\n", detail.trim()));
         write_atomically(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
@@ -372,6 +413,8 @@ impl Vault {
     pub fn append_log(&self, line: &Processed) -> Result<(), String> {
         use std::io::Write;
         let path = self.log_path();
+        let dir = self.own_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -396,10 +439,12 @@ impl Vault {
         }
     }
 
-    /// Commit everything in the vault, when anything changed.
+    /// Commit everything in the vault, when anything changed, with its
+    /// `README.md` and `index/` written again from the notes.
     pub fn commit(&self, message: &str) -> Result<(), String> {
+        self.write_guide()?;
         self.git(&["add", "-A"])?;
-        let staged = std::process::Command::new("git")
+        let staged = Command::new("git")
             .args(["diff", "--cached", "--quiet"])
             .current_dir(&self.root)
             .status()
@@ -420,8 +465,90 @@ impl Vault {
         ])
     }
 
+    /// Write `README.md`, which says what the vault is and how it is laid
+    /// out, and `index/`, the notes of each kind by title, from the notes.
+    fn write_guide(&self) -> Result<(), String> {
+        let notes = self.notes();
+        let dir = self.index_dir();
+        if dir.exists() {
+            fs::remove_dir_all(&dir)
+                .map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
+        }
+        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let mut counts = Vec::new();
+        let known = |n: &&Note| INDEXES.iter().any(|(kind, ..)| *kind == n.kind);
+        let other: Vec<&Note> = notes.iter().filter(|n| !known(n)).collect();
+        let others = (!other.is_empty()).then_some(("", "other", "Other notes"));
+        for (kind, file, title) in INDEXES.into_iter().chain(others) {
+            let mut of: Vec<&Note> = match kind {
+                "" => other.clone(),
+                _ => notes.iter().filter(|n| n.kind == kind).collect(),
+            };
+            of.sort_by_key(|n| n.title.to_lowercase());
+            let path = dir.join(format!("{file}.md"));
+            write_atomically(&path, &index_text(title, &of))
+                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            counts.push((file, title, of.len()));
+        }
+        let path = self.root.join("README.md");
+        write_atomically(&path, &guide_text(&counts))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    /// The commit the vault is at; none before its first.
+    pub fn head(&self) -> Option<String> {
+        let out = Command::new("git")
+            .args(["rev-parse", "--verify", "-q", "HEAD"])
+            .current_dir(&self.root)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// The last push, and how it went; none before the first.
+    pub fn pushed(&self) -> Option<Pushed> {
+        let text = fs::read_to_string(self.lock_dir().join(PUSHED)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    /// Push the vault to `url`, its branch `main`, and keep how it went:
+    /// none when there is nothing to push, as no commit yet, or the last push
+    /// to `url` took this commit there already. Nothing is ever forced: a
+    /// branch there with commits the vault has not is left alone, and the
+    /// push fails.
+    pub fn push(&self, url: &str) -> Option<Pushed> {
+        let commit = self.head()?;
+        if self
+            .pushed()
+            .is_some_and(|last| last.url == url && last.commit == commit && last.error.is_none())
+        {
+            return None;
+        }
+        let out = remote_git()
+            .args(["push", "--quiet", url, &format!("HEAD:refs/heads/{BRANCH}")])
+            .current_dir(&self.root)
+            .output();
+        let error = match out {
+            Ok(out) if out.status.success() => None,
+            Ok(out) => Some(failed_git("push", &out)),
+            Err(e) => Some(format!("cannot run git: {e}")),
+        };
+        let pushed = Pushed {
+            url: url.to_string(),
+            at: ensemble_core::time::utc(SystemTime::now()),
+            commit,
+            error,
+        };
+        let path = self.lock_dir().join(PUSHED);
+        let json = serde_json::to_string(&pushed).expect("a push serializes");
+        let _ = write_atomically(&path, &json);
+        Some(pushed)
+    }
+
     fn git(&self, args: &[&str]) -> Result<(), String> {
-        let out = std::process::Command::new("git")
+        let out = Command::new("git")
             .args(args)
             .current_dir(&self.root)
             .output()
@@ -437,6 +564,127 @@ impl Vault {
             ))
         }
     }
+}
+
+/// Whether the repository at `url` can be reached from this computer now,
+/// as a push would reach it.
+pub fn reachable(url: &str) -> Result<(), String> {
+    let out = remote_git()
+        .args(["ls-remote", "--quiet", "--heads", url])
+        .current_dir(std::env::temp_dir())
+        .output()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(format!(
+            "cannot reach {url}: {}",
+            failed_git("ls-remote", &out)
+        )),
+    }
+}
+
+/// `git` for a repository elsewhere: it never waits for a password, as no
+/// person is there to type one; the computer's SSH keys or Git credential
+/// helper sign in.
+fn remote_git() -> Command {
+    let mut git = Command::new("git");
+    git.env("GIT_TERMINAL_PROMPT", "0");
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        git.env(
+            "GIT_SSH_COMMAND",
+            "ssh -o BatchMode=yes -o ConnectTimeout=30",
+        );
+    }
+    git
+}
+
+/// What git said when `what` failed.
+fn failed_git(what: &str, out: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    match said.is_empty() {
+        true => format!("git {what} failed"),
+        false => said,
+    }
+}
+
+/// One index: the notes of a kind, each a link to its file.
+fn index_text(title: &str, notes: &[&Note]) -> String {
+    let mut out = format!("# {title}\n\n");
+    if notes.is_empty() {
+        out.push_str("None yet.\n");
+    }
+    for note in notes {
+        let whose = match &note.audience {
+            Audience::Only(person) => format!(" (private, {person}'s)"),
+            Audience::Hub => String::new(),
+        };
+        let title = note.title.replace('[', "\\[").replace(']', "\\]");
+        out.push_str(&format!("- [{title}](../notes/{}.md){whose}\n", note.slug));
+    }
+    out
+}
+
+/// The vault's `README.md`: what it is, its indexes with how many notes each
+/// lists, and its layout, so a person or another tool can use it without
+/// Ensemble.
+fn guide_text(counts: &[(&str, &str, usize)]) -> String {
+    let indexes: Vec<String> = counts
+        .iter()
+        .map(|(file, title, n)| format!("- [{title}](index/{file}.md): {n}"))
+        .collect();
+    format!(
+        "# Knowledge vault
+
+Ensemble made this vault from what people shared, and keeps it: it writes
+every file here. It is plain Markdown with YAML frontmatter, in Git, for
+people to read and for any tool that reads Markdown; Obsidian follows its
+`[[links]]`, which name a file without its folder or `.md`.
+
+## Notes by kind
+
+{indexes}
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `notes/<slug>.md` | one note per topic; its related notes are linked at its end, under `## Related` |
+| `shares/<yyyy>/<mm>/<id>.md` | each share as it arrived, never changed: what the notes are made from |
+| `review/<share id>.md` | what Ensemble would not write into a note, and why |
+| `index/<kind>.md` | the notes of each kind, by title |
+| `README.md` | this |
+| `.ensemble/log.jsonl` | what Ensemble did with each share |
+
+## A note's frontmatter
+
+| Field | What it is |
+|---|---|
+| `kind` | decision, fact, how-to, lesson, commitment, preference or ownership |
+| `title` | what it is about |
+| `tags` | words to find it by |
+| `visibility` | `private`: only its `owner` recalls it; `hub`: everyone on the hub who may recall |
+| `owner` | whose a private note is |
+| `sources` | the shares it was made from, oldest first, each a link |
+| `shared_by` | the people those shares came from |
+| `pipeline` | the version of Ensemble's pipeline that last wrote it; {version} now |
+| `updated` | when it was last written |
+
+## A share's frontmatter
+
+`id`, `at` (when it arrived), `shared_by` (the account it came from),
+`client` (the agent that sent it), `project` (the folder it was shared
+from, by name), `visibility` (as a note's) and `title`.
+
+## Changing it
+
+Nobody needs to: Ensemble writes what was shared into the notes, and a
+correction is shared as anything else is. Ensemble makes every note again
+from the shares when its pipeline changes, so a note changed by hand here is
+written over then. Shares are never changed.
+",
+        indexes = indexes.join("\n"),
+        version = crate::PIPELINE_VERSION,
+    )
 }
 
 /// `---`, the head as YAML, `---`, then the text.
@@ -487,7 +735,15 @@ fn read_note(path: &Path) -> Option<Note> {
                     .unwrap_or_default(),
             ),
         },
-        sources: head.sources,
+        sources: head
+            .sources
+            .iter()
+            .map(|s| {
+                s.trim_start_matches("[[")
+                    .trim_end_matches("]]")
+                    .to_string()
+            })
+            .collect(),
         shared_by: head.shared_by,
         pipeline: head.pipeline,
         updated: head.updated,
@@ -665,6 +921,200 @@ mod tests {
         ] {
             assert_eq!(split_related(text), (text, Vec::new()), "{text}");
         }
+    }
+
+    fn a_note(slug: &str, kind: &str, title: &str, audience: Audience, sources: &[&str]) -> Note {
+        Note {
+            slug: slug.into(),
+            kind: kind.into(),
+            title: title.into(),
+            tags: Vec::new(),
+            audience,
+            sources: sources.iter().map(|s| s.to_string()).collect(),
+            shared_by: vec!["Ana".into()],
+            pipeline: crate::PIPELINE_VERSION,
+            updated: "2026-11-27T00:00:00Z".into(),
+            body: "Text.".into(),
+            related: Vec::new(),
+        }
+    }
+
+    fn git_out(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn every_kind_of_note_has_an_index() {
+        for kind in crate::pipeline::KINDS {
+            assert!(INDEXES.iter().any(|(k, ..)| *k == kind), "{kind}");
+        }
+        assert_eq!(INDEXES.len(), crate::pipeline::KINDS.len());
+    }
+
+    #[test]
+    fn the_vault_explains_itself_indexes_its_notes_and_links_them_to_their_shares() {
+        let tmp = TempDir::new();
+        let vault = Vault::new(tmp.0.join("vault"));
+        vault.init().unwrap();
+        let share = vault
+            .add_share("Ana", None, None, Visibility::Hub, "t", "x")
+            .unwrap();
+        let note = a_note("ports", "fact", "Shop [ports]", Audience::Hub, &[&share.id]);
+        vault.write_note(&note).unwrap();
+        let mine = a_note(
+            "pay",
+            "fact",
+            "about pay",
+            Audience::Only("Ana".into()),
+            &[&share.id],
+        );
+        vault.write_note(&mine).unwrap();
+        vault
+            .write_note(&a_note("odd", "rumor", "Odd", Audience::Hub, &[]))
+            .unwrap();
+        vault.write_review(&share, "contradicts", "a").unwrap();
+        vault.commit("first").unwrap();
+
+        let file = fs::read_to_string(vault.notes_dir().join("ports.md")).unwrap();
+        assert!(
+            file.contains(&format!("sources:\n- '[[{}]]'\n", share.id)),
+            "{file}"
+        );
+        assert_eq!(vault.note("ports").unwrap().sources, vec![share.id.clone()]);
+        let review =
+            fs::read_to_string(vault.review_dir().join(format!("{}.md", share.id))).unwrap();
+        assert!(
+            review.contains(&format!("Share: [[{}]]\n", share.id)),
+            "{review}"
+        );
+
+        let facts = fs::read_to_string(vault.root().join("index/facts.md")).unwrap();
+        assert_eq!(
+            facts,
+            "# Facts\n\n- [about pay](../notes/pay.md) (private, Ana's)\n- [Shop \\[ports\\]](../notes/ports.md)\n"
+        );
+        let decisions = fs::read_to_string(vault.root().join("index/decisions.md")).unwrap();
+        assert_eq!(decisions, "# Decisions\n\nNone yet.\n");
+        let other = fs::read_to_string(vault.root().join("index/other.md")).unwrap();
+        assert!(other.contains("- [Odd](../notes/odd.md)\n"), "{other}");
+        let readme = fs::read_to_string(vault.root().join("README.md")).unwrap();
+        assert!(
+            readme.contains("- [Facts](index/facts.md): 2\n"),
+            "{readme}"
+        );
+        assert!(
+            readme.contains("- [Other notes](index/other.md): 1"),
+            "{readme}"
+        );
+        assert!(
+            readme.contains(&format!("{} now", crate::PIPELINE_VERSION)),
+            "{readme}"
+        );
+        assert!(vault.root().join(".ensemble").exists() || vault.log().is_empty());
+        let tracked = git_out(vault.root(), &["ls-files"]);
+        assert!(
+            tracked.contains("README.md") && tracked.contains("index/facts.md"),
+            "{tracked}"
+        );
+
+        // Written again from the notes: an index nothing lists any more goes.
+        fs::remove_file(vault.notes_dir().join("odd.md")).unwrap();
+        vault.commit("second").unwrap();
+        assert!(!vault.root().join("index/other.md").exists());
+        assert!(
+            !fs::read_to_string(vault.root().join("README.md"))
+                .unwrap()
+                .contains("Other")
+        );
+    }
+
+    #[test]
+    fn the_vault_is_pushed_one_way_and_how_it_went_is_kept() {
+        let tmp = TempDir::new();
+        let vault = Vault::new(tmp.0.join("vault"));
+        vault.init().unwrap();
+        let remote = tmp.0.join("remote.git");
+        Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&remote)
+            .status()
+            .unwrap();
+        let url = remote.to_string_lossy().into_owned();
+        reachable(&url).unwrap();
+        let missing = tmp.0.join("missing.git").to_string_lossy().into_owned();
+        assert!(reachable(&missing).unwrap_err().contains("cannot reach"));
+
+        assert_eq!(vault.push(&url), None, "no commit yet");
+        vault
+            .add_share("Ana", None, None, Visibility::Private, "t", "x")
+            .unwrap();
+        vault.commit("first").unwrap();
+        let pushed = vault.push(&url).unwrap();
+        assert_eq!(pushed.error, None);
+        assert_eq!(Some(pushed.commit.clone()), vault.head());
+        assert_eq!(git_out(&remote, &["rev-parse", BRANCH]), pushed.commit);
+        assert_eq!(vault.pushed(), Some(pushed.clone()));
+        assert_eq!(vault.push(&url), None, "there already");
+
+        // A branch there with commits the vault has not is never written over.
+        let other = tmp.0.join("other");
+        Command::new("git")
+            .args(["clone", "-q", "-b", BRANCH, &url])
+            .arg(&other)
+            .status()
+            .unwrap();
+        fs::write(other.join("mine.md"), "by hand").unwrap();
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=a",
+                "-c",
+                "user.email=a@b",
+                "commit",
+                "-q",
+                "-m",
+                "by hand",
+            ],
+            &["push", "-q", "origin", BRANCH],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&other)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let by_hand = git_out(&remote, &["rev-parse", BRANCH]);
+        vault
+            .add_share("Ana", None, None, Visibility::Private, "u", "y")
+            .unwrap();
+        vault.commit("second").unwrap();
+        let failed = vault.push(&url).unwrap();
+        assert!(failed.error.is_some(), "{failed:?}");
+        assert_eq!(git_out(&remote, &["rev-parse", BRANCH]), by_hand);
+        assert_eq!(vault.pushed(), Some(failed));
+
+        // Another repository takes the vault from its first commit.
+        let elsewhere = tmp.0.join("elsewhere.git");
+        Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&elsewhere)
+            .status()
+            .unwrap();
+        let elsewhere = elsewhere.to_string_lossy().into_owned();
+        let pushed = vault.push(&elsewhere).unwrap();
+        assert_eq!(
+            (pushed.url.as_str(), pushed.error),
+            (elsewhere.as_str(), None)
+        );
     }
 
     #[test]

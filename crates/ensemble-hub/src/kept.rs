@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS hub_settings (
     intake_when_none TEXT,
     intake_max_tokens INTEGER,
     intake_prompt TEXT,
+    vault_remote TEXT,
     picker_min_confidence REAL
 );
 CREATE TABLE IF NOT EXISTS roles (
@@ -180,7 +181,7 @@ impl Keep<HubSettings> for HubStore {
         core(&self.dir, async |c| {
             let found = rows(
                 c,
-                "SELECT owner, registration, max_pending, session_hours, lockout_failures, lockout_minutes, distill_when_none, distill_max_tokens, recall_max_notes, recall_max_chars, embed_provider, embed_model, embed_min_similarity, intake_when_none, intake_max_tokens, intake_prompt, picker_min_confidence FROM hub_settings WHERE id = 1",
+                "SELECT owner, registration, max_pending, session_hours, lockout_failures, lockout_minutes, distill_when_none, distill_max_tokens, recall_max_notes, recall_max_chars, embed_provider, embed_model, embed_min_similarity, intake_when_none, intake_max_tokens, intake_prompt, picker_min_confidence, vault_remote FROM hub_settings WHERE id = 1",
                 vec![],
             )
             .await?;
@@ -306,6 +307,7 @@ impl Keep<HubSettings> for HubStore {
                 recall_max_notes: num(&r[8], "recall_max_notes")?,
                 recall_max_chars: num(&r[9], "recall_max_chars")?,
                 intake_filter,
+                vault_remote: text(&r[17]),
                 integrations,
                 task_picker,
             }))
@@ -336,7 +338,7 @@ impl Keep<HubSettings> for HubStore {
         let mut statements = vec![
             ("DELETE FROM hub_settings", vec![]),
             (
-                "INSERT INTO hub_settings (id, owner, registration, max_pending, session_hours, lockout_failures, lockout_minutes, distill_when_none, distill_max_tokens, recall_max_notes, recall_max_chars, embed_provider, embed_model, embed_min_similarity, intake_when_none, intake_max_tokens, intake_prompt, picker_min_confidence) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                "INSERT INTO hub_settings (id, owner, registration, max_pending, session_hours, lockout_failures, lockout_minutes, distill_when_none, distill_max_tokens, recall_max_notes, recall_max_chars, embed_provider, embed_model, embed_min_similarity, intake_when_none, intake_max_tokens, intake_prompt, picker_min_confidence, vault_remote) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 vec![
                     txt(&s.owner),
                     txt(registration),
@@ -357,6 +359,7 @@ impl Keep<HubSettings> for HubStore {
                     s.task_picker
                         .as_ref()
                         .map_or(Value::Null, |p| Value::Real(p.worker_min_confidence)),
+                    s.vault_remote.as_deref().map_or(Value::Null, txt),
                 ],
             ),
             ("DELETE FROM roles", vec![]),
@@ -500,6 +503,7 @@ mod tests {
             },
             prompt: "Salaries.".into(),
         });
+        hub.vault_remote = Some("git@git.example.org:ana/vault.git".into());
         hub.task_picker = Some(TaskPickerSetting {
             decision_models: vec![model("claude", "laya"), model("local", "jev")],
             worker_min_confidence: 0.55,

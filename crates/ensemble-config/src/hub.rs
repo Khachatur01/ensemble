@@ -89,6 +89,10 @@ pub struct Knowledge {
     /// Absent: nothing may arrive without being shared on purpose.
     pub intake_filter: Option<IntakeFilter>,
     pub recall: Recall,
+    /// The Git repository the whole vault is pushed to after each commit,
+    /// private notes included, wherever the admin chose. Absent: it stays
+    /// on the hub's computer.
+    pub remote: Option<String>,
 }
 
 /// The task tracker: the tasks the hub keeps, its integrations with trackers
@@ -216,6 +220,9 @@ pub struct HubSettings {
     pub recall_max_chars: u32,
     /// None: nothing may arrive without being shared on purpose.
     pub intake_filter: Option<IntakeFilterSetting>,
+    /// The Git repository the vault is pushed to, as `git push` takes it.
+    /// None: the vault stays on the hub's computer.
+    pub vault_remote: Option<String>,
     /// The task tracker's integrations with trackers whose issues become
     /// tasks, by the name given each.
     pub integrations: BTreeMap<String, IntegrationSetting>,
@@ -324,6 +331,7 @@ impl HubSettings {
             recall_max_notes: 8,
             recall_max_chars: 6000,
             intake_filter: None,
+            vault_remote: None,
             integrations: BTreeMap::new(),
             task_picker: None,
         }
@@ -414,6 +422,12 @@ impl HubSettings {
                 prompt: f.prompt.trim().to_string(),
             }
         });
+        let remote = self.vault_remote.as_deref().map(str::trim);
+        if let Some(url) = remote
+            && let Err(why) = check_remote(url)
+        {
+            problems.push(format!("vault_remote: {why}"));
+        }
         let knowledge = Knowledge {
             vault: dir.vault(),
             embeddings: dir.knowledge().join("embeddings.db"),
@@ -424,6 +438,7 @@ impl HubSettings {
                 max_notes: self.recall_max_notes,
                 max_chars: self.recall_max_chars,
             },
+            remote: remote.map(str::to_string),
         };
         let trackers_dir = dir.trackers();
         let mut integrations = BTreeMap::new();
@@ -492,6 +507,30 @@ impl HubSettings {
             }),
         }
     }
+}
+
+/// Whether `url` may be where the vault is pushed: what `git push` takes,
+/// with no password in it, as every admin sees the settings. The hub's
+/// computer signs in with its own SSH keys or Git credential helper.
+pub fn check_remote(url: &str) -> Result<(), String> {
+    if url.is_empty() {
+        return Err(
+            "is empty; give a Git repository, such as git@git.example.org:ana/vault.git".into(),
+        );
+    }
+    if url.contains(char::is_whitespace) {
+        return Err(format!("'{url}' has a space in it"));
+    }
+    if let Some((_, rest)) = url.split_once("://") {
+        let host = rest.split('/').next().unwrap_or("");
+        if host
+            .rsplit_once('@')
+            .is_some_and(|(user, _)| user.contains(':'))
+        {
+            return Err("has a password in it; the hub's computer signs in with its SSH keys or Git credential helper".into());
+        }
+    }
+    Ok(())
 }
 
 /// `kept` as a model list, each an LLM of `pool` that is on; with

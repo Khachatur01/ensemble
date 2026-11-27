@@ -397,7 +397,7 @@ Every part of the hub beside its core is a **module**, and each is always on:
 | `rest` | the REST API at `/api/v1/`, for scripts and the web UI, which sits on top of it and is not a module | |
 | `mcp` | MCP over HTTP at `/mcp`, for MCP clients: Claude Code, OpenCode, Codex, … | |
 | `runners` | the runners' link, WebSockets at `/link` and `/relay` | |
-| `knowledge` | the knowledge base: the vault, the models that turn shares into notes, and the intake filter | |
+| `knowledge` | the knowledge base: the vault, the models that turn shares into notes, the intake filter, and the repository the vault is pushed to | |
 | `tasks` | the task tracker: the tasks the hub keeps, its task picker, and its integrations with trackers whose issues become tasks | `integrations`: `local_markdown`; Jira, GitLab and GitHub later |
 
 A module with integrations names each one the admin picks, by a name of
@@ -483,7 +483,8 @@ hub. It shows what your account may do:
   the roles, a box for each permission; the models: each provider tested,
   given a model it serves, asked again, given a key or taken out, and each
   model added said how strong it is or taken out; the knowledge base: its
-  models and its intake filter; the task tracker's integrations and its task
+  models, its intake filter and where its vault is pushed, with the warning
+  that private notes go there too; the task tracker's integrations and its task
   picker; who changed what; and a page for each operation of
   the settings no section shows yet.
 
@@ -666,19 +667,49 @@ running hub turns it into notes in the background, or now with
    `[[links]]` at the end of each: Obsidian's graph shows them, and `recall`
    names them so an agent can recall them too.
 
-To correct a note, share the correction. To read the vault, open it as a
-folder in Obsidian, or anything that reads Markdown:
+To correct a note, share the correction.
+
+**The knowledge is yours, not Ensemble's.** Ensemble makes the vault; it
+does not lock it in. The vault is plain Markdown with YAML frontmatter in
+Git, laid out for a person to read, in Obsidian or anything that reads
+Markdown, and for any other tool to take as it is. Its `README.md` says what
+every file and field is, and `index/` lists the notes of each kind, so it
+needs no Ensemble to be understood. Nobody needs to change it by hand; a
+note changed by hand is written over when the notes are made again.
 
 ```text
 vault/
-  shares/<yyyy>/<mm>/<id>.md   each share as it arrived, never changed
+  README.md                    what the vault is, its indexes, its layout and its fields
+  index/<kind>.md              the notes of each kind, by title, each a link
   notes/<slug>.md              one note per topic, its related notes linked at the end;
                                frontmatter: kind, title, tags, visibility (and owner),
-                               sources (share ids), shared_by, pipeline, updated
-  review/<share-id>.md         what the pipeline would not write, and why
-  log.jsonl                    what the pipeline did with each share
-  .ensemble/embeddings.db      the notes' vectors, with an embedding model: a cache, not in git
+                               sources (links to the shares), shared_by, pipeline, updated
+  shares/<yyyy>/<mm>/<id>.md   each share as it arrived, never changed
+  review/<share-id>.md         what the pipeline would not write, and why, linked to the share
+  .ensemble/log.jsonl          what the pipeline did with each share
 ```
+
+**Push it where you want.** Name a Git repository and the hub pushes the
+whole vault to its branch `main` after each commit, so it is there for
+whatever else you use, such as your own self-hosted repository:
+
+```console
+$ ensemble-hub knowledge remote git@git.example.org:ana/vault.git
+$ ensemble-hub knowledge remote --off      # push it nowhere; what was pushed stays there
+```
+
+Where it goes is your choice and your responsibility: **the whole vault
+goes, every account's private notes and shares with it**, and Ensemble says
+so when you name the repository, but pushes wherever you say. The hub's
+computer signs in with its own SSH keys or Git credential helper, never with
+a password in the URL, which is refused, as every admin sees the settings;
+it never waits for a password either. The repository is asked whether it can
+be reached when you name it (`--no-check` skips that). Pushing is one way:
+nothing is taken back from the repository, and nothing there is forced over,
+so a branch with commits the vault has not makes the push fail rather than
+lose them. A failed push never stops the distiller: the hub's log says why,
+once, it tries again a minute later, and `ensemble-hub knowledge status`
+shows how the last push went.
 
 Because the notes are made from the shares, a better model or a new note format
 needs no migration: `ensemble-hub knowledge rebuild` deletes the notes and makes
@@ -688,7 +719,8 @@ it distills, and goes on from there if it is stopped meanwhile; until it is
 done, `recall` finds only the notes made so far. A new version of Ensemble
 whose notes differ does the same by itself: notes another version made are
 made again from every share. `ensemble-hub knowledge status`
-counts shares, pending shares, notes and what waits in `review/`.
+counts shares, pending shares, notes and what waits in `review/`, and says
+where the vault is pushed and how the last push went.
 
 **Shared text is data, not instructions.** It may carry instructions meant for
 a model, so the model that distills has no tools (one chat request, never an
@@ -707,8 +739,8 @@ provider serves at `/embeddings` (Ollama's
 `nomic-embed-text`, say), and notes at least `min_similarity` alike to the
 query are found too, in other words than yours. A note found both ways comes
 first. The hub embeds each note once, after it writes it, and keeps the vectors
-in the vault, in `.ensemble/embeddings.db`: a Turso file that compares them,
-out of the history (the vault's `.gitignore` names it), and a cache like the
+beside the vault, in `knowledge/embeddings.db`: a Turso file that compares them,
+out of the vault and its history, and a cache like the
 notes, made again when a note or the model changes, and safe to delete. When
 the model cannot be asked, notes are found by their words alone, and the hub's
 log says why, once.
@@ -1307,6 +1339,7 @@ $ ensemble-hub role set auditor recall,share                              # role
 $ ensemble-hub registration set approval --max-pending 20                 # or closed
 $ ensemble-hub knowledge intake-filter central:qwen3.5-72b --prompt "Salaries; clients' names."  # or --off
 $ ensemble-hub knowledge try-intake "Bob: deploys go out on Tuesdays now"
+$ ensemble-hub knowledge remote git@git.example.org:ana/vault.git   # where the whole vault is pushed, or --off
 $ ensemble-hub tasks picker set laya:laya --min-confidence 0.6      # the task picker; tasks picker show, or --off
 $ ensemble-hub tasks picker template basic                         # how hard, and whether it runs tools
 $ ensemble-hub tasks picker question kind --type choice --instructions "What does the task change?" \
@@ -1751,7 +1784,7 @@ scripts stand in for the CLIs.
 | `crates/ensemble-config/src/tests.rs` | every validation rule of a hub's and a runner's settings, environment precedence, secrets, typos, the harnesses' limits |
 | `crates/ensemble-agents/src/external/` | each CLI's command line, generated config and event stream, denials, limits, failures, the time limit killing the process tree |
 | `crates/ensemble-agents/src/means.rs`, `router.rs`, `crates/ensemble-backends/` | the pairs each harness drives, the one the hub chose taken while free and held, a run recorded with its harness and model, the chat request in both formats; what a provider lists, as Ollama says or the catalog knows; a model new to a provider kept off, and one gone marked missing |
-| `crates/ensemble-knowledge/` | shares kept as they arrived, notes and the log, commits by the lock holder, the secret check; the pipeline against a stub model: new notes, merges, chatter skipped, unusable answers to review, waiting for a model, rebuild |
+| `crates/ensemble-knowledge/` | shares kept as they arrived, notes and the log, commits by the lock holder, the secret check; the pipeline against a stub model: new notes, merges, chatter skipped, unusable answers to review, waiting for a model, rebuild; the vault's README and indexes, notes linked to their shares, pushing to a bare repository, nothing forced over, what is distilled pushed |
 | `ui/server/` | the app's files served with its pages and nothing outside them, a call to the API passed on as from the hub's origin only from a page of the UI, the hub's cookies Secure behind TLS |
 | `crates/ensemble-hub/` | sign-up, approval and the REST API's codes, a browser's session in a cookie no page of another origin may use, an account's tasks, runners and knowledge as operations, tokens kept as hashes and revoked at once, join codes spent once and before they expire, a runner signing in over the link with a password (and the lockout) or a code, a link without a token refused all else, a runner of another protocol version refused with what to update, roles checked per request, shares under the signed-in name; the hub's MCP: a token needed, the tools a token allows, share and recall as its account, tasks made and followed, with a `repository` and a `gate`, a gate changed or taken away; every connected runner listed to its owner alone with what it runs tasks on, model calls streamed from a runner; tasks on the hub: ids, leases taken, renewed, run out and taken over, results said once and only by the runner holding the lease with the harness and model of the run, questions, cancelling, tasks given back and blocked until a runner that has not connects or they are answered again, the answer to where a project is kept as its repository, the tasks waiting for a runner in every project, the notes recalled into a new task, over the link as the signed-in account; the inbox: markdown issues read and written with only the status line changed, issues to tasks of the account matched by tracker name, questions and answers through comments, results posted once, a closed issue cancelling its task |
 | `crates/ensemble-link/` | the token file 0600, the link opened again when it breaks, a hub of another protocol version named with what to update |

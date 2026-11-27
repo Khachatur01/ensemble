@@ -57,6 +57,7 @@ const SHOWN: &[&str] = &[
     "knowledge.find",
     "knowledge.intake-filter",
     "knowledge.try-intake",
+    "knowledge.remote",
     "tasks.tracker.list",
     "tasks.tracker.add",
     "tasks.tracker.remove",
@@ -119,7 +120,7 @@ pub fn SettingsPage(section: String) -> Element {
                     "general" => rsx! { General {} },
                     "roles" => rsx! { Roles {} },
                     "models" => rsx! { Models {} },
-                    "knowledge" => rsx! { KnowledgeModels {} IntakeFilter {} },
+                    "knowledge" => rsx! { KnowledgeModels {} IntakeFilter {} VaultRemote {} },
                     "integrations" => rsx! { Integrations {} },
                     "picker" => rsx! { Picker {} },
                     "history" => rsx! { History {} },
@@ -875,6 +876,44 @@ fn IntakeFilter() -> Element {
             section { class: "panel",
                 h3 { "Try the intake filter" }
                 OpForm { op: "knowledge.try-intake", submit: "Filter this text", summary: true }
+            }
+        }
+    }
+}
+
+#[component]
+fn VaultRemote() -> Element {
+    let (mut shown, now) = settings();
+    let Some(now) = now else {
+        return waiting(&shown);
+    };
+    let remote = &now["vault_remote"];
+    rsx! {
+        section { class: "panel",
+            h3 { "Where the vault is pushed" }
+            p { class: "muted",
+                "The vault is plain Markdown in Git: Ensemble makes it, and it is yours to read in Obsidian or take to any other tool. After each commit, the hub pushes it, whole, to the repository named here, signing in with its computer's SSH keys or Git credential helper. Nothing is taken back from it."
+            }
+            p { class: "warning",
+                "The whole vault goes there, with every account's private notes and shares: keep that repository as private as the hub."
+            }
+            OpForm {
+                op: "knowledge.remote",
+                values: vec![
+                    value("off", remote.is_null()),
+                    value("url", remote.as_str().unwrap_or_default().to_string()),
+                ],
+                when: vec![When::new("url", "off", &[""]), When::new("no_check", "off", &[""])],
+                labels: vec![
+                    label("off", "push it nowhere"),
+                    label("url", "Git repository"),
+                    label("no_check", "do not try to reach it now"),
+                ],
+                more: vec!["no_check".to_string()],
+                confirm: "Every account's private notes and shares go to that repository, as everything else in the vault does. Go on?",
+                submit: "Save",
+                saved: true,
+                on_done: move |_| shown.restart(),
             }
         }
     }
