@@ -29,7 +29,10 @@ pub fn mount<C>(
     for op in registry.operations() {
         // Only what the one who runs it does: not what an account does for itself,
         // nor signing up or in.
-        if !matches!(op.spec.access, Access::Local | Access::Permission(_)) {
+        if !matches!(
+            op.spec.access,
+            Access::Local | Access::Owner | Access::Permission(_)
+        ) {
             continue;
         }
         let path: Vec<&'static str> = op.spec.name.split('.').collect();
@@ -110,7 +113,7 @@ fn leaf(verb: &'static str, summary: &'static str, input: &'static [Field]) -> c
                 .value_delimiter(',')
                 .action(clap::ArgAction::Append)
                 .value_parser(clap::builder::PossibleValuesParser::new(choices)),
-            Kind::Text | Kind::Secret => arg,
+            Kind::Text | Kind::Secret | Kind::Object => arg,
         };
         command = command.arg(arg);
     }
@@ -150,6 +153,10 @@ fn input(fields: &[Field], matches: &clap::ArgMatches) -> Value {
             },
             Kind::Text | Kind::Choice(_) => match matches.get_one::<String>(field.name) {
                 Some(text) => json!(text),
+                None => continue,
+            },
+            Kind::Object => match matches.get_one::<String>(field.name) {
+                Some(text) => serde_json::from_str(text).unwrap_or_else(|_| json!(text)),
                 None => continue,
             },
         };

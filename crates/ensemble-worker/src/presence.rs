@@ -1,17 +1,20 @@
-//! What a worker tells the hub server it names about itself.
+//! What a worker tells the hub server it names about itself, and how the hub
+//! asks it to list or run its own operations for its owner.
 //! `ensemble-worker serve` keeps it whenever its settings name a hub.
 //!
 //! It keeps one connection to the hub and says what the worker is
-//! (`worker`): its name, its harnesses that may run, each with the models it
-//! can drive, and the models of its pool that may answer a task alone. So
-//! the hub knows which workers are connected, and which may take an
-//! account's tasks.
+//! (`worker`): its name, version, whether it is paused and why, its harnesses
+//! that may run, each with the models it can drive, and the models of its pool
+//! that may answer a task alone. So the hub knows which workers are connected,
+//! and which may take an account's tasks.
 
+use crate::cmd::worker::{Pause, WorkerContext};
 use ensemble_agents::means::{Alone, Busy, Means, Pair};
 use ensemble_config::{HarnessKind, Worker};
 use ensemble_core::runtime;
 use ensemble_link::client::{Connection, Failure, Token};
-use ensemble_link::protocol::{WORKER, WORKER_BUSY};
+use ensemble_link::protocol::{WORKER, WORKER_BUSY, WORKER_CALL, WORKER_RESULT};
+use ensemble_ops::{Caller, Error, Registry};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,6 +24,11 @@ use std::time::Duration;
 /// Why a connection ended when the token was replaced.
 const REPLACED: &str = "signed in again with a new token";
 
+/// How long a stopping worker waits for an in-flight operation requested over
+/// the link to send its answer before closing the link (for example, when that
+/// operation itself asked the worker to start again).
+const REPLY_GRACE: Duration = Duration::from_secs(5);
+
 /// A worker's link to its hub, ready to connect.
 pub struct Presence {
     url: String,
@@ -28,24 +36,41 @@ pub struct Presence {
     worker: Worker,
     /// What it runs tasks on.
     means: Arc<Means>,
+    /// The worker's operations, which its owner may ask of it through the hub.
+    operations: Arc<Registry<WorkerContext>>,
+    context: Arc<WorkerContext>,
+    /// Live pause state, updated without restarting.
+    pause: Pause,
 }
 
 impl Presence {
     /// The presence of `worker`, running tasks on `means`, reaching the hub at
     /// `url` with `token`, and again with the new one when it is replaced.
-    pub fn new(url: &str, token: Token, worker: Worker, means: Arc<Means>) -> Presence {
+    pub fn new(
+        url: &str,
+        token: Token,
+        worker: Worker,
+        means: Arc<Means>,
+        operations: Arc<Registry<WorkerContext>>,
+        context: Arc<WorkerContext>,
+        pause: Pause,
+    ) -> Presence {
         Presence {
             url: url.to_string(),
             token,
             worker,
             means,
+            operations,
+            context,
+            pause,
         }
     }
 
-    /// What this worker says it is when it connects: each harness that may
-    /// run with the models it can drive, the models of its pool that may
-    /// answer a task alone, and its providers' limits.
-    fn hello(&self) -> Value {
+    /// What this worker says it is when it connects and whenever its pause
+    /// state changes: its version, whether it is paused and why, each harness
+    /// that may run with the models it can drive, the models of its pool that
+    /// may answer a task alone, and its providers' limits.
+    fn hello(&self, paused: bool, pause_note: Option<&str>) -> Value {
         let limits: BTreeMap<HarnessKind, u32> = self
             .means
             .harnesses()
@@ -66,6 +91,9 @@ impl Presence {
             .collect();
         json!({
             "name": self.worker.name,
+            "version": env!("CARGO_PKG_VERSION"),
+            "paused": paused,
+            "pause_note": pause_note,
             "harnesses": harnesses,
             "alone": self.means.alone().iter().map(alone).collect::<Vec<_>>(),
             "providers": self.means.provider_limits(),
@@ -118,10 +146,15 @@ impl Presence {
     async fn session(&self, stop: &AtomicBool, say: &(dyn Fn(&str) + Sync)) -> Result<(), Failure> {
         let mut replaced = self.token.watch();
         replaced.mark_unchanged();
+        let mut pause_rx = self.pause.watch();
+        pause_rx.mark_unchanged();
+        let (paused, pause_note) = self.pause.current();
         let mut link = Connection::open(&self.url, &self.token.get())
             .await
             .map_err(Failure::Broken)?;
-        let me = link.call(WORKER, self.hello()).await?;
+        let me = link
+            .call(WORKER, self.hello(paused, pause_note.as_deref()))
+            .await?;
         let mut busy = self.means.busy();
         busy.mark_changed();
         say(&format!(
@@ -129,26 +162,109 @@ impl Presence {
             self.url,
             me["worker"].as_str().unwrap_or("?")
         ));
+        let (results_tx, mut results_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let mut in_flight: usize = 0;
+        let mut stopping = false;
+        let deadline = tokio::time::sleep(REPLY_GRACE);
+        tokio::pin!(deadline);
         let result = loop {
+            if stopping && in_flight == 0 {
+                break Ok(());
+            }
             tokio::select! {
-                () = runtime::until_set(stop) => break Ok(()),
-                Ok(()) = replaced.changed() => break Err(Failure::Broken(REPLACED.into())),
-                Ok(()) = busy.changed() => {
+                () = runtime::until_set(stop), if !stopping => {
+                    stopping = true;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + REPLY_GRACE);
+                }
+                () = &mut deadline, if stopping => break Ok(()),
+                Ok(()) = replaced.changed(), if !stopping => {
+                    break Err(Failure::Broken(REPLACED.into()));
+                }
+                Ok(()) = busy.changed(), if !stopping => {
                     let now = told(&busy.borrow_and_update());
                     if let Err(e) = link.send(WORKER_BUSY, now).await {
                         break Err(Failure::Broken(e));
                     }
                 }
-                // The hub tells this link nothing unasked; it notices it went.
-                event = link.next_event() => {
-                    if let Err(e) = event {
+                Ok(()) = pause_rx.changed(), if !stopping => {
+                    let (paused, note) = pause_rx.borrow_and_update().clone();
+                    if let Err(e) = link.send(WORKER, self.hello(paused, note.as_deref())).await {
                         break Err(Failure::Broken(e));
+                    }
+                }
+                Some(payload) = results_rx.recv() => {
+                    in_flight = in_flight.saturating_sub(1);
+                    if let Err(e) = link.call(WORKER_RESULT, payload).await {
+                        break Err(e);
+                    }
+                }
+                event = link.next_event(), if !stopping => {
+                    match event {
+                        Ok(ev) if ev.event == WORKER_CALL => {
+                            let ops = self.operations.clone();
+                            let ctx = self.context.clone();
+                            let tx = results_tx.clone();
+                            in_flight += 1;
+                            tokio::task::spawn_blocking(move || {
+                                let reply = handle_call(&ops, &ctx, ev.data);
+                                let _ = tx.send(reply);
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(e) => break Err(Failure::Broken(e)),
                     }
                 }
             }
         };
         link.close().await;
         result
+    }
+}
+
+/// Handle one [`WORKER_CALL`] event from the hub: list the operations open to
+/// the worker's owner, or run one of them as that account through the hub.
+fn handle_call(
+    operations: &Registry<WorkerContext>,
+    context: &WorkerContext,
+    data: Value,
+) -> Value {
+    let call = data["call"].as_u64().unwrap_or(0);
+    let account = data["account"].as_str().unwrap_or("").trim().to_string();
+    if account.is_empty() {
+        return json!({
+            "call": call,
+            "error": Error::invalid("worker_call: `account` is required"),
+        });
+    }
+    let caller = Caller::Owner { account };
+    let answer = match data["kind"].as_str() {
+        Some("operations") => {
+            let list: Vec<Value> = operations
+                .operations()
+                .iter()
+                .filter(|op| caller.may(op.spec.access).is_ok())
+                .map(|op| op.spec.describe())
+                .collect();
+            Ok(json!({ "operations": list }))
+        }
+        Some("operate") => match data["op"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => {
+                let input = match data.get("input") {
+                    Some(v) if !v.is_null() => v.clone(),
+                    _ => json!({}),
+                };
+                operations.run(context, &caller, name, input)
+            }
+            None => Err(Error::invalid("`op` is required").on("op")),
+        },
+        other => Err(Error::invalid(format!(
+            "unknown worker_call kind: {}",
+            other.unwrap_or("(none)")
+        ))),
+    };
+    match answer {
+        Ok(ok) => json!({ "call": call, "ok": ok }),
+        Err(error) => json!({ "call": call, "error": error }),
     }
 }
 

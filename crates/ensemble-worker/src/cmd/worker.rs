@@ -11,10 +11,48 @@ use ensemble_config::{self as config, AnnPool, AnnPoolSetting, WorkerSettings};
 use ensemble_core::state::{self, WorkerDir};
 use ensemble_ops::cli::ask;
 use ensemble_ops::local;
-use ensemble_ops::{Access, Caller, Code, Error, Field, Registry, Spec, operation};
+use ensemble_ops::{Access, Caller, Code, Error, Field, Kind, Registry, Spec, operation};
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether the running worker is paused, shared live by its loops, its
+/// presence link and `settings.pause`, so pausing takes effect without
+/// restarting or interrupting runs already going.
+#[derive(Clone)]
+pub struct Pause {
+    flag: Arc<AtomicBool>,
+    state: Arc<tokio::sync::watch::Sender<(bool, Option<String>)>>,
+}
+
+impl Pause {
+    pub fn new(paused: bool, note: Option<String>) -> Self {
+        let (tx, _) = tokio::sync::watch::channel((paused, note));
+        Pause {
+            flag: Arc::new(AtomicBool::new(paused)),
+            state: Arc::new(tx),
+        }
+    }
+
+    pub fn set(&self, paused: bool, note: Option<String>) {
+        self.flag.store(paused, Ordering::Relaxed);
+        let _ = self.state.send((paused, note));
+    }
+
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        self.flag.clone()
+    }
+
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<(bool, Option<String>)> {
+        self.state.subscribe()
+    }
+
+    pub fn current(&self) -> (bool, Option<String>) {
+        self.state.borrow().clone()
+    }
+}
 
 pub fn run(command: Command) -> Result<ExitCode, String> {
     match command {
@@ -93,6 +131,13 @@ fn status() -> Result<ExitCode, String> {
             "not running; start it with `ensemble-worker serve`"
         }
     );
+    println!("  version: {}", env!("CARGO_PKG_VERSION"));
+    if worker.paused {
+        match worker.pause_note.as_deref() {
+            Some(note) => println!("  paused: yes ({note})"),
+            None => println!("  paused: yes"),
+        }
+    }
     println!("  file: {}", worker.source.display());
     let projects: Vec<String> = daemon::repositories(&worker.workspace)
         .iter()
@@ -286,18 +331,39 @@ fn serve_once(dir: &Path) -> Result<(), String> {
         ),
         Err(e) => eprintln!("ensemble: the providers were not asked: {e}"),
     });
-    // What `ensemble-worker …` asks of it while it runs.
-    let operations = operations();
+    // What `ensemble-worker …` and the hub's `worker.operate` ask while it runs.
+    let operations = Arc::new(operations());
+    let pause = Pause::new(worker.paused, worker.pause_note.clone());
+    let relink_hub = hub.clone();
+    let context = Arc::new(
+        WorkerContext::running(
+            move || match &relink_hub {
+                Some((url, token)) => daemon::read_token_again(url, token),
+                None => Err("the worker names no hub".to_string()),
+            },
+            pause.clone(),
+        )
+        .map_err(|e| format!("serve: {e}"))?,
+    );
     let daemon = daemon::Daemon::new(
         worker.clone(),
         hub.clone(),
         means.clone(),
-        &operations,
+        operations.clone(),
+        context.clone(),
+        pause.flag(),
         &say,
-    )
-    .map_err(|e| format!("serve: {e}"))?;
+    );
     let presence = hub.as_ref().map(|(url, token)| {
-        crate::presence::Presence::new(url, token.clone(), worker.clone(), means.clone())
+        crate::presence::Presence::new(
+            url,
+            token.clone(),
+            worker.clone(),
+            means.clone(),
+            operations.clone(),
+            context.clone(),
+            pause.clone(),
+        )
     });
     let socket = state::worker_socket(dir);
     let refused = std::sync::Mutex::new(None);
@@ -339,6 +405,8 @@ pub struct WorkerContext {
     pub(super) dir: WorkerDir,
     /// In the running worker: read its hub's token again, and say what it did.
     relink: Option<Box<Relink>>,
+    /// In the running worker: update its live pause state without restarting.
+    pause: Option<Pause>,
 }
 
 type Relink = dyn Fn() -> Result<String, String> + Send + Sync;
@@ -438,6 +506,7 @@ impl WorkerContext {
             settings: worker_settings()?,
             dir: kept::dir()?,
             relink: None,
+            pause: None,
         })
     }
 
@@ -451,9 +520,10 @@ impl WorkerContext {
     }
 
     /// The worker, in the process that runs it, which reads its hub's token
-    /// again with `relink`.
+    /// again with `relink` and updates `pause` live.
     pub fn running(
         relink: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+        pause: Pause,
     ) -> Result<Self, String> {
         let settings = worker_settings()?.on_change(|| {
             local::restart();
@@ -463,6 +533,7 @@ impl WorkerContext {
             settings,
             dir: kept::dir()?,
             relink: Some(Box::new(relink)),
+            pause: Some(pause),
         })
     }
 }
@@ -527,6 +598,13 @@ struct Import {
     settings: String,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PauseInput {
+    note: Option<String>,
+    #[serde(default)]
+    off: bool,
+}
+
 const NAME: &[Field] = &[Field::text(
     "name",
     "The worker's name, which a hub knows as <you>/<name>: letters, digits, '-', '_' or '.'.",
@@ -545,6 +623,14 @@ const IMPORT: &[Field] = &[Field::text(
 )
 .required()
 .positional()];
+const PAUSE_FIELDS: &[Field] = &[
+    Field::text(
+        "note",
+        "Why the worker is paused, shown in `workers` and the web UI.",
+    )
+    .positional(),
+    Field::new("off", Kind::Flag, "Resume taking tasks."),
+];
 
 /// An operation that changes the worker's settings: `run` given the change it
 /// makes, for the audit log.
@@ -575,13 +661,13 @@ pub(super) fn edit(
 
 /// Every operation of the worker.
 pub fn operations() -> Registry<WorkerContext> {
-    let local = Access::Local;
+    let owner = Access::Owner;
     let mut all = vec![
         operation(
             Spec {
                 name: "settings.show",
                 summary: "Show every setting of the worker; its keys are never among them.",
-                access: local,
+                access: owner,
                 input: &[],
             },
             |c: &WorkerContext, _: &Caller, _: Nothing| {
@@ -598,7 +684,7 @@ pub fn operations() -> Registry<WorkerContext> {
             Spec {
                 name: "settings.history",
                 summary: "Show who changed the worker's settings, when, and with which operation.",
-                access: local,
+                access: owner,
                 input: &[],
             },
             |c: &WorkerContext, _: &Caller, _: Nothing| {
@@ -617,14 +703,14 @@ pub fn operations() -> Registry<WorkerContext> {
             Spec {
                 name: "settings.import",
                 summary: "Replace every setting with settings exported from a worker, once they load.",
-                access: local,
+                access: owner,
                 input: IMPORT,
             },
             |c: &WorkerContext, caller: &Caller, input: Import| {
                 let spec = Spec {
                     name: "settings.import",
                     summary: "",
-                    access: Access::Local,
+                    access: Access::Owner,
                     input: IMPORT,
                 };
                 let change = Change::new(caller, &spec, serde_json::json!({}));
@@ -645,7 +731,7 @@ pub fn operations() -> Registry<WorkerContext> {
             Spec {
                 name: "settings.name",
                 summary: "Name the worker, as its hub knows it.",
-                access: local,
+                access: owner,
                 input: NAME,
             },
             |c, input: Named, change| {
@@ -660,7 +746,7 @@ pub fn operations() -> Registry<WorkerContext> {
             Spec {
                 name: "settings.workspace",
                 summary: "Say which folder the worker works in: each git repository in it is a project.",
-                access: local,
+                access: owner,
                 input: WORKSPACE,
             },
             |c, input: Workspace, change| {
@@ -671,10 +757,59 @@ pub fn operations() -> Registry<WorkerContext> {
                 })
             },
         ),
+        changing(
+            Spec {
+                name: "settings.pause",
+                summary: "Pause the worker so it takes no new task, or resume it with --off; runs already going finish, and shared models stay shared.",
+                access: owner,
+                input: PAUSE_FIELDS,
+            },
+            |c, input: PauseInput, change| {
+                let reason = input
+                    .note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(String::from);
+                if input.off && reason.is_some() {
+                    return Err(
+                        Error::invalid("a resumed worker has no pause note").on("note")
+                    );
+                }
+                let paused = !input.off;
+                let pause_note = if paused { reason } else { None };
+                c.settings.change_quiet(change, |s| {
+                    s.paused = paused;
+                    s.pause_note = pause_note.clone();
+                    Ok(())
+                })?;
+                let live_note = if let Some(live) = &c.pause {
+                    live.set(paused, pause_note.clone());
+                    Some(if paused {
+                        "The running worker is paused now; runs already going finish, and shared models stay shared.".to_string()
+                    } else {
+                        "The running worker takes tasks again.".to_string()
+                    })
+                } else {
+                    None
+                };
+                let said = match (paused, pause_note.as_deref()) {
+                    (true, Some(n)) => format!("the worker is paused ({n})"),
+                    (true, None) => "the worker is paused".to_string(),
+                    (false, _) => "the worker is not paused".to_string(),
+                };
+                Ok(serde_json::json!({
+                    "paused": paused,
+                    "pause_note": pause_note,
+                    "said": said,
+                    "note": live_note,
+                }))
+            },
+        ),
     ];
     all.extend(ensemble_backends::ops::operations::<WorkerContext>(
         Side::Worker,
-        Access::Local,
+        Access::Owner,
     ));
     all.extend(super::harness::operations());
     all.push(changing(
@@ -913,8 +1048,17 @@ fn peers() -> Result<ExitCode, String> {
             "{}\n  harnesses: {}\n  models: {}",
             n["worker"].as_str().unwrap_or("?"),
             names("harnesses", Some("harness")),
-            names("models", None)
+            names("models", Some("id"))
         );
+        if let Some(version) = n["version"].as_str() {
+            println!("  version: {version}");
+        }
+        if n["paused"] == true {
+            match n["pause_note"].as_str() {
+                Some(note) => println!("  paused: yes ({note})"),
+                None => println!("  paused: yes"),
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

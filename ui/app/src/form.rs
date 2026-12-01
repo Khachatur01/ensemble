@@ -261,6 +261,8 @@ pub fn may_run(catalog: &Catalog, op: &str) -> bool {
 #[component]
 pub fn OpForm(
     op: String,
+    #[props(default)] catalog: Option<Catalog>,
+    #[props(default)] worker: Option<String>,
     #[props(default)] fixed: Vec<(String, Value)>,
     #[props(default)] values: Vec<(String, String)>,
     #[props(default)] picks: Vec<Pick>,
@@ -277,7 +279,8 @@ pub fn OpForm(
     #[props(default)] clear: bool,
     #[props(default)] summary: bool,
 ) -> Element {
-    let catalog = use_context::<Catalog>();
+    let hub_catalog = use_context::<Catalog>();
+    let catalog = catalog.unwrap_or(hub_catalog);
     let first: HashMap<String, String> = values.iter().cloned().collect();
     let mut typed = use_signal(|| first.clone());
     let mut failure = use_signal(|| None::<Failure>);
@@ -377,11 +380,16 @@ pub fn OpForm(
             }
             asking.set(false);
             let op = op.clone();
+            let worker = worker.clone();
             let first = first.clone();
             spawn(async move {
                 busy.set(true);
                 answered.set(None);
-                match api::op(&op, Value::Object(input)).await {
+                let result = match worker {
+                    Some(w) => api::worker_op(&w, &op, Value::Object(input)).await,
+                    None => api::op(&op, Value::Object(input)).await,
+                };
+                match result {
                     Ok(out) => {
                         answered.set(Some(out.clone()));
                         if clear {

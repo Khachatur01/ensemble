@@ -208,7 +208,7 @@ fn gate_labels() -> Vec<(String, String)> {
 
 /// How many runs go on on a worker's `harness`, of how many it takes:
 /// ` (1 of 2 running)`.
-fn runs(worker: &Value, harness: &Value) -> String {
+pub(crate) fn runs(worker: &Value, harness: &Value) -> String {
     let name = text(harness, "harness");
     let going = worker["busy"]["harnesses"][&name].as_u64().unwrap_or(0);
     match harness["max_concurrent"].as_u64() {
@@ -218,7 +218,7 @@ fn runs(worker: &Value, harness: &Value) -> String {
 }
 
 /// A model a harness drives: `local:qwen3.5:9b (medium): strong at Rust`.
-fn assignment(model: &Value) -> String {
+pub(crate) fn assignment(model: &Value) -> String {
     let said = format!("{} ({})", text(model, "model"), text(model, "tier"));
     match model["abilities"].as_str() {
         Some(abilities) => format!("{said}: {abilities}"),
@@ -552,43 +552,117 @@ pub fn TaskPage(project: String, id: String) -> Element {
 
 #[component]
 pub fn Workers() -> Element {
-    let workers = use_op("worker.list");
+    let mut workers = use_op("worker.list");
+    let me = me();
+    let mut joining = use_signal(|| None::<Value>);
+    let mut join_error = use_signal(|| None::<Failure>);
+    let mut making = use_signal(|| false);
+    let make_code = move |_| {
+        spawn(async move {
+            making.set(true);
+            join_error.set(None);
+            match api::op("me.join-code", json!({})).await {
+                Ok(out) => joining.set(Some(out)),
+                Err(e) => join_error.set(Some(e)),
+            }
+            making.set(false);
+        });
+    };
+    let hub_ws = |out: &Value| -> String {
+        match api::browser_ws() {
+            Some(ws) if ws.starts_with("wss://") => ws,
+            Some(ws) => {
+                let from_hub = text(out, "hub");
+                if from_hub.is_empty() { ws } else { from_hub }
+            }
+            None => text(out, "hub"),
+        }
+    };
     rsx! {
-        h1 { "Workers" }
+        div { class: "head",
+            h1 { "Workers" }
+            button { class: "small plain", onclick: move |_| workers.restart(), "Refresh" }
+        }
+        p { class: "muted",
+            "Only your workers connected now are listed: the hub keeps none of a worker's settings or keys, and a disconnected worker must be started or changed on its computer."
+        }
         {loaded(&workers.read(), |out| {
+            let hub_version = text(out, "hub_version");
             let list = out["workers"].as_array().cloned().unwrap_or_default();
             rsx! {
                 if list.is_empty() {
                     p { class: "muted",
-                        "No worker that works for you is connected. On a computer that should work: "
-                        code { "ensemble-worker join <hub> <code>" }
-                        ", with a code from "
-                        Link { to: Route::Account {}, "your account" }
-                        "."
+                        "No worker that works for you is connected yet. Use \"Add a worker machine\" below to connect one."
                     }
                 }
                 for worker in list {
-                    section { class: "card", key: "{text(&worker, \"worker\")}",
-                        h2 { "{text(&worker, \"worker\")}" }
-                        if worker["harnesses"].as_array().is_none_or(|h| h.is_empty())
-                            && worker["alone"].as_array().is_none_or(|a| a.is_empty())
-                        {
-                            p { class: "muted", "It runs no task: it has no harness with a model it can drive, and no LLM in its ANN pool." }
-                        }
-                        ul {
-                            for harness in worker["harnesses"].as_array().cloned().unwrap_or_default() {
-                                li { key: "{text(&harness, \"harness\")}",
-                                    strong { "{text(&harness, \"harness\")}" }
-                                    {runs(&worker, &harness)}
-                                    " on "
-                                    {harness["models"].as_array().cloned().unwrap_or_default().iter().map(assignment).collect::<Vec<_>>().join(", ")}
+                    {
+                        let full = text(&worker, "worker");
+                        let short = full.split_once('/').map_or(full.as_str(), |(_, n)| n).to_string();
+                        let version = text(&worker, "version");
+                        let differs = !version.is_empty() && !hub_version.is_empty() && version != hub_version;
+                        let paused = worker["paused"] == true;
+                        let pause_note = text(&worker, "pause_note");
+                        let shared = worker["models"].as_array().cloned().unwrap_or_default();
+                        rsx! {
+                            section { class: "card", key: "{full}",
+                                div { class: "head",
+                                    h2 {
+                                        Link { to: Route::WorkerPage { name: short.clone() }, "{full}" }
+                                    }
+                                    span { class: "muted",
+                                        if !version.is_empty() {
+                                            "v{version}"
+                                        }
+                                        if differs {
+                                            " (hub is v{hub_version})"
+                                        }
+                                        if paused {
+                                            " · "
+                                            span { class: "state pending", "paused" }
+                                        }
+                                    }
                                 }
-                            }
-                            if let Some(alone) = worker["alone"].as_array().filter(|a| !a.is_empty()) {
-                                li {
-                                    strong { "answering alone" }
-                                    ", for a task that only needs an answer: "
-                                    {alone.iter().map(assignment).collect::<Vec<_>>().join(", ")}
+                                if paused {
+                                    p { class: "notice",
+                                        if pause_note.is_empty() {
+                                            "Paused: takes no new task. Runs already going finish, and shared models stay shared."
+                                        } else {
+                                            "Paused ({pause_note}): takes no new task. Runs already going finish, and shared models stay shared."
+                                        }
+                                    }
+                                }
+                                if worker["harnesses"].as_array().is_none_or(|h| h.is_empty())
+                                    && worker["alone"].as_array().is_none_or(|a| a.is_empty())
+                                {
+                                    p { class: "muted", "It runs no task: it has no harness with a model it can drive, and no LLM in its ANN pool." }
+                                }
+                                ul {
+                                    for harness in worker["harnesses"].as_array().cloned().unwrap_or_default() {
+                                        li { key: "{text(&harness, \"harness\")}",
+                                            strong { "{text(&harness, \"harness\")}" }
+                                            {runs(&worker, &harness)}
+                                            " on "
+                                            {harness["models"].as_array().cloned().unwrap_or_default().iter().map(assignment).collect::<Vec<_>>().join(", ")}
+                                        }
+                                    }
+                                    if let Some(alone) = worker["alone"].as_array().filter(|a| !a.is_empty()) {
+                                        li {
+                                            strong { "answering alone" }
+                                            ", for a task that only needs an answer: "
+                                            {alone.iter().map(assignment).collect::<Vec<_>>().join(", ")}
+                                        }
+                                    }
+                                    if !shared.is_empty() {
+                                        li {
+                                            strong { "sharing models" }
+                                            ": "
+                                            {shared.iter().map(|m| format!("{}:{}", text(m, "provider"), text(m, "id"))).collect::<Vec<_>>().join(", ")}
+                                        }
+                                    }
+                                }
+                                p {
+                                    Link { to: Route::WorkerPage { name: short }, "Manage this worker" }
                                 }
                             }
                         }
@@ -596,6 +670,47 @@ pub fn Workers() -> Element {
                 }
             }
         })}
+        section { class: "panel",
+            h2 { "Add a worker machine" }
+            p { class: "muted",
+                "Makes a single-use join code for your account, shown once and good for 24 hours. The hub keeps only its hash and nothing of the computer."
+            }
+            button { disabled: making(), onclick: make_code,
+                if making() { "Making code…" } else { "Add a worker machine" }
+            }
+            if let Some(e) = join_error.read().as_ref() {
+                p { class: "error", "{e}" }
+            }
+            if let Some(out) = joining.read().as_ref() {
+                {
+                    let code = text(out, "code");
+                    let url = hub_ws(out);
+                    let user = me.name();
+                    let cli = format!("ensemble-worker join {url} {code}\nensemble-worker serve");
+                    let nixos = format!(
+                        "services.ensemble.worker = {{\n  enable = true;\n  user = \"{user}\";\n}};\n# Then, as {user}:\n# ensemble-worker join {url} {code}"
+                    );
+                    let hm = format!(
+                        "services.ensemble.worker.enable = true;\n# Then:\n# ensemble-worker join {url} {code}"
+                    );
+                    rsx! {
+                        div { class: "notice",
+                            p { strong { "Join code (shown once): " } code { "{code}" } }
+                            p { "Run on the computer:" }
+                            pre { class: "text", "{cli}" }
+                            details {
+                                summary { "Or with the NixOS module" }
+                                pre { class: "text", "{nixos}" }
+                            }
+                            details {
+                                summary { "Or with the Home Manager module" }
+                                pre { class: "text", "{hm}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

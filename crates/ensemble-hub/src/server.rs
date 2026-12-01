@@ -24,7 +24,7 @@ use ensemble_core::runtime::{self, blocking};
 use ensemble_knowledge::Memory;
 use ensemble_link::protocol::{
     Event, HELLO, JOIN, LOGIN, PATH as LINK, RECALL, Reply, Request, SHARE, TASK_METHODS, VERSION,
-    VERSION_HEADER, WORKER, WORKER_BUSY, WORKERS,
+    VERSION_HEADER, WORKER, WORKER_BUSY, WORKER_RESULT, WORKERS,
 };
 use ensemble_ops::Caller;
 use futures_util::SinkExt;
@@ -90,7 +90,8 @@ impl<'a> Server<'a> {
     }
 
     /// Have the operations only the running hub answers (`crate::served`)
-    /// answered by this server, as the link's requests are.
+    /// answered by this server, as the link's requests are, and forward
+    /// `worker.operations` / `worker.operate` over connected workers' links.
     pub fn answer_operations(&'static self) {
         self.hub
             .when_linked(move |user, permissions, method, params| {
@@ -106,6 +107,8 @@ impl<'a> Server<'a> {
                     (None, None) => Err(format!("{method}: no answer")),
                 }
             });
+        self.hub
+            .when_worker_called(move |owner, worker, op| self.routes.call_worker(owner, worker, op));
     }
 
     /// Relay model calls through `calls`, which the hub's own calls go
@@ -539,6 +542,7 @@ impl<'a> Server<'a> {
             }
             WORKER => self.routes.register(conn, user, &req.params),
             WORKER_BUSY => self.routes.busy(conn, &req.params),
+            WORKER_RESULT => self.routes.complete_call(conn, &req.params),
             WORKERS => Ok(self.with_shared(self.routes.listed(user))),
             other => Err(format!("no method `{other}`")),
         };

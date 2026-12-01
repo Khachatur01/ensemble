@@ -63,7 +63,10 @@ pub struct Daemon<'a> {
     /// Its harnesses and its ANN pool, shared by every repository's loop.
     means: Arc<Means>,
     /// The worker's operations, and what they are given here.
-    operations: (&'a Registry<WorkerContext>, WorkerContext),
+    operations: (Arc<Registry<WorkerContext>>, Arc<WorkerContext>),
+    /// Whether the worker is paused: take no new task, while runs already going
+    /// finish.
+    paused: Arc<AtomicBool>,
     /// The repositories with a loop, by their folder.
     open: Mutex<HashMap<PathBuf, Repository>>,
     /// The projects it has no folder for with a loop of the tasks a model
@@ -85,18 +88,12 @@ impl<'a> Daemon<'a> {
         worker: Worker,
         hub: Option<(String, Token)>,
         means: Arc<Means>,
-        operations: &'a Registry<WorkerContext>,
+        operations: Arc<Registry<WorkerContext>>,
+        context: Arc<WorkerContext>,
+        paused: Arc<AtomicBool>,
         say: &'a (dyn Fn(&str) + Sync),
-    ) -> Result<Self, String> {
-        let operations = {
-            let hub = hub.clone();
-            let relink = move || match &hub {
-                Some((url, token)) => read_token_again(url, token),
-                None => Err("the worker names no hub".to_string()),
-            };
-            (operations, WorkerContext::running(relink)?)
-        };
-        Ok(Daemon {
+    ) -> Self {
+        Daemon {
             hub_link: hub
                 .as_ref()
                 .map(|(url, token)| Link::with_token(url, token.clone())),
@@ -104,12 +101,13 @@ impl<'a> Daemon<'a> {
             worker,
             hub,
             means,
-            operations,
+            operations: (operations, context),
+            paused,
             open: Mutex::new(HashMap::new()),
             answering: Mutex::new(HashMap::new()),
             loops: Mutex::new(Vec::new()),
             say,
-        })
+        }
     }
 
     /// Run the loops of the workspace's repositories, and take what is asked
@@ -186,7 +184,7 @@ impl<'a> Daemon<'a> {
         let asked = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
         let reply = if asked.get("op").is_some() {
             let (registry, context) = &self.operations;
-            local::answer(registry, context, &asked).unwrap_or_else(
+            local::answer(registry, context.as_ref(), &asked).unwrap_or_else(
                 || serde_json::json!({ "error": Error::invalid("`op` must name an operation") }),
             )
         } else {
@@ -252,7 +250,7 @@ impl<'a> Daemon<'a> {
         let (Some((url, token)), Some(link)) = (&self.hub, &self.hub_link) else {
             return;
         };
-        if !self.means.can_run() {
+        if self.paused.load(Ordering::Relaxed) || !self.means.can_run() {
             return;
         }
         let waiting = match ensemble_tasks::board::waiting(link, &self.worker.name).await {
@@ -392,7 +390,9 @@ impl<'a> Daemon<'a> {
         let ensemble: &'static Ensemble = Box::leak(Box::new(ensemble));
         let board = RemoteBoard::with_token(url, token.clone(), project);
         let queue: &'static Queue<'static> = Box::leak(Box::new(
-            Queue::new(ensemble, Runs::new(&state), board, &self.worker.name).answers_only(),
+            Queue::new(ensemble, Runs::new(&state), board, &self.worker.name)
+                .answers_only()
+                .with_paused(self.paused.clone()),
         ));
         match ensemble_core::lock::acquire(&state) {
             Ok(lock) => {
@@ -427,12 +427,9 @@ impl<'a> Daemon<'a> {
         let state = ensemble.state_dir().map_err(|e| e.to_string())?;
         let runs = Runs::new(&state);
         let board = RemoteBoard::with_token(url, token.clone(), &project);
-        let queue: &'static Queue<'static> = Box::leak(Box::new(Queue::new(
-            ensemble,
-            runs,
-            board,
-            &self.worker.name,
-        )));
+        let queue: &'static Queue<'static> = Box::leak(Box::new(
+            Queue::new(ensemble, runs, board, &self.worker.name).with_paused(self.paused.clone()),
+        ));
         // One loop per repository: another process that has it runs its
         // tasks.
         match ensemble_core::lock::acquire(&state) {
@@ -520,7 +517,7 @@ pub(crate) fn repositories(workspace: &Path) -> Vec<PathBuf> {
 
 /// Read the token of the hub at `url` again, as `ensemble-worker login` kept
 /// it, into `token`, which every link to the hub follows. What it did.
-fn read_token_again(url: &str, token: &Token) -> Result<String, String> {
+pub(crate) fn read_token_again(url: &str, token: &Token) -> Result<String, String> {
     let kept = crate::kept::Tokens::load()?
         .get(url)
         .map(String::from)

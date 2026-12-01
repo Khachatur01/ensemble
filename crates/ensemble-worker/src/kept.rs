@@ -34,7 +34,9 @@ CREATE TABLE IF NOT EXISTS worker_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     name TEXT NOT NULL,
     workspace TEXT NOT NULL,
-    hub TEXT
+    hub TEXT,
+    paused INTEGER NOT NULL,
+    pause_note TEXT
 );
 CREATE TABLE IF NOT EXISTS harnesses (
     kind TEXT PRIMARY KEY,
@@ -123,7 +125,7 @@ impl Keep<WorkerSettings> for WorkerStore {
         core(&self.dir, async |c| {
             let found = rows(
                 c,
-                "SELECT name, workspace, hub FROM worker_settings WHERE id = 1",
+                "SELECT name, workspace, hub, paused, pause_note FROM worker_settings WHERE id = 1",
                 vec![],
             )
             .await?;
@@ -134,6 +136,8 @@ impl Keep<WorkerSettings> for WorkerStore {
                 name: some_text(&r[0], "name")?,
                 workspace: some_text(&r[1], "workspace")?,
                 hub: text(&r[2]),
+                paused: num::<i64>(&r[3], "paused")? != 0,
+                pause_note: text(&r[4]),
                 ann_pool: read_pool(c).await?,
                 harnesses: read_harnesses(c).await?,
             }))
@@ -144,8 +148,14 @@ impl Keep<WorkerSettings> for WorkerStore {
         let mut statements = vec![
             ("DELETE FROM worker_settings", vec![]),
             (
-                "INSERT INTO worker_settings (id, name, workspace, hub) VALUES (1, ?1, ?2, ?3)",
-                vec![txt(&s.name), txt(&s.workspace), optional(s.hub.as_deref())],
+                "INSERT INTO worker_settings (id, name, workspace, hub, paused, pause_note) VALUES (1, ?1, ?2, ?3, ?4, ?5)",
+                vec![
+                    txt(&s.name),
+                    txt(&s.workspace),
+                    optional(s.hub.as_deref()),
+                    int(i64::from(s.paused)),
+                    optional(s.pause_note.as_deref()),
+                ],
             ),
         ];
         statements.extend(pool_rows(&s.ann_pool));

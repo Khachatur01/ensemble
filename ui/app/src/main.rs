@@ -8,12 +8,14 @@ mod form;
 mod lookup;
 mod pages;
 mod settings;
+mod worker;
 
 use dioxus::prelude::*;
 use form::Catalog;
 use pages::*;
 use serde_json::Value;
 use settings::*;
+use worker::WorkerPage;
 
 fn main() {
     dioxus::launch(App);
@@ -38,6 +40,8 @@ pub enum Route {
         Knowledge {},
         #[route("/workers")]
         Workers {},
+        #[route("/workers/:name")]
+        WorkerPage { name: String },
         #[route("/account")]
         Account {},
         #[route("/users")]

@@ -201,6 +201,8 @@ fn worker_doc(name: &str, pool: Value) -> Value {
         "name": name,
         "workspace": null,
         "hub": null,
+        "paused": false,
+        "pause_note": null,
         "ann_pool": pool,
         "harnesses": harnesses(),
     })
@@ -1344,12 +1346,12 @@ fn a_hub_server_refuses_another_protocol_or_a_bad_token_and_stops_on_sigterm() {
     assert!(status.contains("426"), "no protocol named: {status}");
     let status = upgrade(
         "/link",
-        "Ensemble-Protocol: 16\r\nAuthorization: Bearer ens_wrong\r\n",
+        "Ensemble-Protocol: 17\r\nAuthorization: Bearer ens_wrong\r\n",
     );
     assert!(status.contains("401"), "{status}");
-    let status = upgrade("/", "Ensemble-Protocol: 16\r\n");
+    let status = upgrade("/", "Ensemble-Protocol: 17\r\n");
     assert!(status.contains("404"), "the link is at /link: {status}");
-    let status = upgrade("/link", "Ensemble-Protocol: 16\r\n");
+    let status = upgrade("/link", "Ensemble-Protocol: 17\r\n");
     assert!(
         status.contains("101"),
         "no token: signing in only: {status}"
@@ -3348,5 +3350,224 @@ fn a_task_that_only_needs_an_answer_is_answered_by_a_model_alone_with_no_folder_
     assert!(
         !s.workspace().join("notes").exists(),
         "no folder is made for an answer"
+    );
+}
+
+#[test]
+fn a_worker_is_managed_from_the_hub_and_paused_without_restarting() {
+    let s = Scratch::new("worker-from-hub");
+    s.local_provider(NOWHERE);
+    s.on_opencode("opencode");
+    let (_hub, address, ana_token) = hub_server(&s);
+    // Give `ana` a password and add an admin `root` with a password so we can
+    // test with real sessions.
+    let out = hub_with_stdin(&s, &["user", "password", "ana"], "ana-pass-123\n");
+    assert!(out.status.success(), "ana: {}", stderr_of(&out));
+    let out = hub_with_stdin(&s, &["user", "add", "root", "--role", "admin"], "");
+    assert!(out.status.success(), "root add: {}", stderr_of(&out));
+    let out = hub_with_stdin(&s, &["user", "password", "root"], "root-pass-123\n");
+    assert!(out.status.success(), "root pass: {}", stderr_of(&out));
+    let _hub = serve_hub(&s, &address);
+    worker_with_hub(&s, &format!("ws://{address}"), &ana_token);
+    let _worker = start_worker(&s);
+
+    let call_api = |token: &str, path: &str, body: Value| -> (u16, Value) {
+        let url = format!("http://{address}{path}");
+        let resp = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent()
+            .post(&url)
+            .header("authorization", &format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .send(body.to_string())
+            .unwrap();
+        let status = resp.status().as_u16();
+        let text = resp.into_body().read_to_string().unwrap();
+        let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        (status, json)
+    };
+
+    let (status, login) = post_json(
+        &address,
+        "/api/v1/login",
+        json!({ "name": "ana", "password": "ana-pass-123" }),
+    );
+    assert_eq!(status, 200, "{login}");
+    let ana_session = login["token"].as_str().unwrap().to_string();
+
+    let (status, login) = post_json(
+        &address,
+        "/api/v1/login",
+        json!({ "name": "root", "password": "root-pass-123" }),
+    );
+    assert_eq!(status, 200, "{login}");
+    let root_session = login["token"].as_str().unwrap().to_string();
+
+    // Wait for `ana/desk` to connect and report its version.
+    assert!(
+        wait_for(15, || {
+            let (st, listed) = call_api(&ana_session, "/api/v1/ops/worker.list", json!({}));
+            st == 200
+                && listed["workers"]
+                    .as_array()
+                    .is_some_and(|w| w.iter().any(|x| x["worker"] == "ana/desk"))
+        }),
+        "worker did not connect"
+    );
+    let (st, listed) = call_api(&ana_session, "/api/v1/ops/worker.list", json!({}));
+    assert_eq!(st, 200);
+    assert_eq!(listed["hub_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(listed["workers"][0]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(listed["workers"][0]["paused"], false);
+
+    // `me.join-code` returns the hub address alongside the code.
+    let (st, joined) = call_api(&ana_session, "/api/v1/ops/me.join-code", json!({}));
+    assert_eq!(st, 200, "{joined}");
+    assert!(joined["code"].as_str().is_some_and(|c| !c.is_empty()));
+    assert!(
+        joined["hub"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("ws://")),
+        "{joined}"
+    );
+
+    // An access token cannot manage a worker, and an admin cannot manage
+    // another account's worker.
+    let (st, _) = call_api(
+        &ana_token,
+        "/api/v1/ops/worker.operations",
+        json!({ "worker": "desk" }),
+    );
+    assert_eq!(st, 403, "access token must be refused");
+    let (st, _) = call_api(
+        &root_session,
+        "/api/v1/ops/worker.operations",
+        json!({ "worker": "ana/desk" }),
+    );
+    assert_eq!(st, 403, "admin must not manage ana's worker");
+
+    // `worker.operations` lists Access::Owner operations and omits login/join/logout.
+    let (st, ops) = call_api(
+        &ana_session,
+        "/api/v1/ops/worker.operations",
+        json!({ "worker": "desk" }),
+    );
+    assert_eq!(st, 200, "{ops}");
+    let names: Vec<&str> = ops["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["name"].as_str())
+        .collect();
+    assert!(names.contains(&"settings.pause"), "{names:?}");
+    assert!(names.contains(&"provider.add"), "{names:?}");
+    assert!(names.contains(&"harness.add"), "{names:?}");
+    for local_only in ["login", "join", "logout"] {
+        assert!(!names.contains(&local_only), "{local_only} must be local-only");
+    }
+
+    // Calling a local-only op directly over `worker.operate` is refused.
+    let (st, err) = call_api(
+        &ana_session,
+        "/api/v1/ops/worker.operate",
+        json!({ "worker": "desk", "op": "logout", "input": { "url": format!("ws://{address}") } }),
+    );
+    assert_eq!(st, 403, "{err}");
+
+    // Pausing applies live (no restart) and updates `worker.list` immediately.
+    let (st, paused) = call_api(
+        &ana_session,
+        "/api/v1/ops/worker.operate",
+        json!({ "worker": "desk", "op": "settings.pause", "input": { "note": "upgrading GPU" } }),
+    );
+    assert_eq!(st, 200, "{paused}");
+    assert_eq!(paused["paused"], true);
+    assert!(
+        wait_for(10, || {
+            let (_, listed) = call_api(&ana_session, "/api/v1/ops/worker.list", json!({}));
+            listed["workers"][0]["paused"] == true
+                && listed["workers"][0]["pause_note"] == "upgrading GPU"
+        }),
+        "hub did not see paused worker"
+    );
+
+    // Resuming clears paused and the note live.
+    let (st, resumed) = call_api(
+        &ana_session,
+        "/api/v1/ops/worker.operate",
+        json!({ "worker": "desk", "op": "settings.pause", "input": { "off": true } }),
+    );
+    assert_eq!(st, 200, "{resumed}");
+    assert_eq!(resumed["paused"], false);
+    assert!(
+        wait_for(10, || {
+            let (_, listed) = call_api(&ana_session, "/api/v1/ops/worker.list", json!({}));
+            listed["workers"][0]["paused"] == false && listed["workers"][0]["pause_note"].is_null()
+        }),
+        "hub did not see resumed worker"
+    );
+
+    // Adding a provider with a secret key through the hub: the worker replies
+    // before restarting, keeps the key sealed on its own computer, logs the
+    // change as `ana (hub)` with the secret hidden, and the hub keeps nothing.
+    let (st, added) = call_api(
+        &ana_session,
+        "/api/v1/ops/worker.operate",
+        json!({
+            "worker": "desk",
+            "op": "provider.add",
+            "input": {
+                "name": "remote",
+                "type": "openai-compatible-api",
+                "url": NOWHERE,
+                "key": "sk-through-hub",
+                "max_concurrent": 1,
+                "no_check": true,
+            }
+        }),
+    );
+    assert_eq!(st, 200, "{added}");
+
+    // The key is sealed in the worker's database, never in the hub's.
+    let worker_keys =
+        ensemble_worker::kept::keys(&ensemble_core::state::WorkerDir::new(s.worker_dir()))
+            .all()
+            .unwrap();
+    assert_eq!(
+        worker_keys.get("ENSEMBLE_PROVIDER_REMOTE_KEY").map(String::as_str),
+        Some("sk-through-hub")
+    );
+    let hub_keys = ensemble_hub::kept::keys(&ensemble_core::state::HubDir::new(hub_dir(&s)))
+        .all()
+        .unwrap();
+    assert!(!hub_keys.contains_key("ENSEMBLE_PROVIDER_REMOTE_KEY"));
+
+    // Wait for the worker to reconnect after its in-place restart and check
+    // its audit history: `ana (hub)` with `(hidden)` key, nothing in the hub's.
+    assert!(
+        wait_for(15, || {
+            let (st, history) = call_api(
+                &ana_session,
+                "/api/v1/ops/worker.operate",
+                json!({ "worker": "desk", "op": "settings.history", "input": {} }),
+            );
+            st == 200
+                && history["changes"].as_array().is_some_and(|c| {
+                    c.iter().any(|e| {
+                        e["who"] == "ana (hub)"
+                            && e["operation"] == "provider.add"
+                            && e["input"]["key"] == "(hidden)"
+                    })
+                })
+        }),
+        "worker did not reconnect with audited history"
+    );
+    let (st, hub_history) = call_api(&root_session, "/api/v1/ops/settings.history", json!({}));
+    assert_eq!(st, 200, "{hub_history}");
+    assert!(
+        !hub_history.to_string().contains("sk-through-hub")
+            && !hub_history.to_string().contains("settings.pause"),
+        "the hub must keep no record of worker operations: {hub_history}"
     );
 }

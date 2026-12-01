@@ -125,7 +125,7 @@ pub(crate) fn document(operations: &Registry<HubContext>, base: &str, owner: &st
     );
     for op in operations.operations() {
         let spec = &op.spec;
-        if spec.access == Access::Local {
+        if matches!(spec.access, Access::Local | Access::Owner) {
             continue;
         }
         let mut operation = json!({
@@ -236,6 +236,7 @@ fn route_body(specs: &[&Spec], named: &[&str], require: &[&str]) -> Value {
 fn who(access: Access) -> String {
     match access {
         Access::Local => "Only on the hub's own computer.".into(),
+        Access::Owner => "Only the worker's owner.".into(),
         Access::Permission(p) => format!("Needs a token with the `{p}` permission."),
         Access::Session => "Needs a session from logging in, not an access token.".into(),
         Access::Signed => "Needs any signed-in account.".into(),

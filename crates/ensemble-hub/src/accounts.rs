@@ -146,12 +146,20 @@ pub struct HubContext {
     /// How the running hub answers a request of the link for an account
     /// ([`HubContext::when_linked`]); nothing otherwise.
     linked: OnceLock<Box<Linked>>,
+    /// How the running hub asks a connected worker to list or run its
+    /// operations for its owner ([`HubContext::when_worker_called`]); nothing
+    /// otherwise.
+    worker_call: OnceLock<Box<WorkerCall>>,
 }
 
 type Offered = dyn Fn() -> Value + Send + Sync;
 /// A request of the link, `method` with `params`, asked by an account with
 /// these permissions, and its answer.
 pub type Linked = dyn Fn(&str, &[Permission], &str, Value) -> Result<Value, String> + Send + Sync;
+/// Ask `owner`'s connected worker `worker` to list its operations (`None`) or
+/// run one (`Some((op, input))`), returning its answer or structured error.
+pub type WorkerCall =
+    dyn Fn(&str, &str, Option<(&str, Value)>) -> Result<Value, Error> + Send + Sync;
 type Load = dyn Fn() -> Result<(Roles, ensemble_config::AccountRules), String> + Send + Sync;
 type Changed = dyn Fn() -> Option<String> + Send + Sync;
 
@@ -190,6 +198,7 @@ impl HubContext {
             offered: OnceLock::new(),
             listen: OnceLock::new(),
             linked: OnceLock::new(),
+            worker_call: OnceLock::new(),
         }
     }
 
@@ -203,6 +212,46 @@ impl HubContext {
         + 'static,
     ) {
         let _ = self.linked.set(Box::new(answer));
+    }
+
+    /// Have `worker.operations` and `worker.operate` forward to a connected
+    /// worker over its link through `call`.
+    pub fn when_worker_called(
+        &self,
+        call: impl Fn(&str, &str, Option<(&str, Value)>) -> Result<Value, Error>
+        + Send
+        + Sync
+        + 'static,
+    ) {
+        let _ = self.worker_call.set(Box::new(call));
+    }
+
+    /// Ask `caller`'s connected worker `worker` to list its operations (`None`)
+    /// or run one (`Some((op, input))`).
+    pub(crate) fn call_worker(
+        &self,
+        caller: &Caller,
+        worker: &str,
+        op: Option<(&str, Value)>,
+    ) -> Result<Value, Error> {
+        let Caller::Account {
+            name,
+            session: true,
+            ..
+        } = caller
+        else {
+            return Err(Error::new(
+                Code::Forbidden,
+                "this needs a session from logging in with your password, not an access token",
+            ));
+        };
+        let call = self.worker_call.get().ok_or_else(|| {
+            Error::new(
+                Code::Unavailable,
+                "only the running hub answers this; start it with `ensemble-hub serve`",
+            )
+        })?;
+        call(name, worker, op)
     }
 
     /// Ask the running hub the link's request `method` with `params`, for
@@ -1121,6 +1170,7 @@ fn join_code(c: &HubContext, name: &str) -> Result<Value, Error> {
     let (code, expires) = c.accounts()?.change(|u| u.join_code(name))?;
     Ok(json!({
         "name": name, "code": code, "expires": expires,
+        "hub": hub_url(c),
         "said": code, "note": join_note(c, name, &code),
     }))
 }

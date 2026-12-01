@@ -434,13 +434,21 @@ fn workers_text(listed: &Value) -> String {
         if !alone.is_empty() {
             said.push(format!("answering alone: {}", alone.join(", ")));
         }
-        lines.push(if said.is_empty() {
-            format!(
-                "- {name}: runs no task (no harness with a model it can drive, and no LLM in its ANN pool)"
-            )
+        let body = if said.is_empty() {
+            "runs no task (no harness with a model it can drive, and no LLM in its ANN pool)"
+                .to_string()
         } else {
-            format!("- {name}: {}", said.join("; "))
-        });
+            said.join("; ")
+        };
+        if worker["paused"] == true {
+            let why = match worker["pause_note"].as_str() {
+                Some(note) => format!("paused ({note})"),
+                None => "paused".to_string(),
+            };
+            lines.push(format!("- {name}: {why}; {body}"));
+        } else {
+            lines.push(format!("- {name}: {body}"));
+        }
     }
     if lines.is_empty() {
         "No worker that works for you is connected now. A task still waits for one.".into()

@@ -124,6 +124,8 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// Some of these texts, each once.
     Choices(&'static [&'static str]),
+    /// A JSON object, such as an operation's input forwarded to a worker.
+    Object,
 }
 
 /// One input field of an operation.
@@ -174,6 +176,9 @@ impl Field {
 pub enum Access {
     /// Only who runs the hub or the worker, on its computer: the CLI.
     Local,
+    /// Who runs the worker on its computer, or the worker's own account
+    /// through the hub.
+    Owner,
     /// An account whose role, and token, have this permission; and who runs
     /// it, on its computer.
     Permission(&'static str),
@@ -191,6 +196,8 @@ pub enum Access {
 pub enum Caller {
     /// Who runs the hub or the worker, on its computer.
     Local,
+    /// The worker's own account, acting through the hub over its link.
+    Owner { account: String },
     /// A signed-in account, with the permissions of its role and token.
     Account {
         name: String,
@@ -210,11 +217,19 @@ impl Caller {
         let refused = |message: &str| Err(Error::new(Code::Forbidden, message));
         match (self, access) {
             (_, Access::Anyone) => Ok(()),
-            (Caller::Local, Access::Local | Access::Permission(_)) => Ok(()),
+            (Caller::Local, Access::Local | Access::Owner | Access::Permission(_)) => Ok(()),
             (Caller::Local, Access::Session | Access::Signed) => {
                 refused("this is done by a signed-in account, for itself")
             }
+            (Caller::Owner { .. }, Access::Owner) => Ok(()),
+            (Caller::Owner { .. }, Access::Local) => {
+                refused("this is done only on the computer that runs it")
+            }
+            (Caller::Owner { .. }, _) => {
+                refused("this is not an operation a worker runs through the hub")
+            }
             (_, Access::Local) => refused("this is done only on the computer that runs it"),
+            (_, Access::Owner) => refused("only the worker's owner may do this"),
             (Caller::Anyone, _) => Err(Error::new(
                 Code::Unauthorized,
                 "a valid token of an approved user is needed",
@@ -245,6 +260,7 @@ impl Caller {
     pub fn account(&self) -> Option<&str> {
         match self {
             Caller::Account { name, .. } => Some(name),
+            Caller::Owner { account } => Some(account),
             _ => None,
         }
     }
@@ -278,6 +294,7 @@ impl Spec {
                     "items": { "enum": choices },
                     "uniqueItems": true,
                 }),
+                Kind::Object => json!({ "type": "object" }),
             };
             schema["description"] = json!(field.help);
             properties.insert(field.name.to_string(), schema);
@@ -293,6 +310,17 @@ impl Spec {
             "properties": properties,
             "required": required,
             "additionalProperties": false,
+        })
+    }
+
+    /// This operation as `GET /api/v1/ops` and `worker.operations` list it,
+    /// with the JSON Schema of its input and its fields in order.
+    pub fn describe(&self) -> Value {
+        json!({
+            "name": self.name,
+            "summary": self.summary,
+            "input": self.input_schema(),
+            "fields": self.input.iter().map(|f| f.name).collect::<Vec<_>>(),
         })
     }
 
@@ -330,6 +358,7 @@ impl Spec {
                     a.iter()
                         .all(|t| t.as_str().is_some_and(|t| choices.contains(&t)))
                 }),
+                Kind::Object => value.is_object(),
             };
             if !fits {
                 let wanted = match field.kind {
@@ -340,6 +369,7 @@ impl Spec {
                     Kind::List => "a list of texts".to_string(),
                     Kind::Choice(choices) => format!("one of {}", choices.join(", ")),
                     Kind::Choices(choices) => format!("a list of {}", choices.join(", ")),
+                    Kind::Object => "a JSON object".to_string(),
                 };
                 return Err(
                     Error::invalid(format!("`{}` must be {wanted}", field.name)).on(field.name)
@@ -615,12 +645,21 @@ mod tests {
     fn who_may_run_what() {
         let local = Caller::Local;
         assert!(local.may(Access::Local).is_ok());
+        assert!(local.may(Access::Owner).is_ok());
         assert!(local.may(Access::Permission("admin")).is_ok());
         assert!(local.may(Access::Session).is_err(), "local is no account");
+        let owner = Caller::Owner {
+            account: "ana".into(),
+        };
+        assert!(owner.may(Access::Owner).is_ok());
+        assert!(owner.may(Access::Local).is_err());
+        assert!(owner.may(Access::Permission("admin")).is_err());
+        assert_eq!(owner.account(), Some("ana"));
         let token = account(&["recall"], false);
         assert!(token.may(Access::Signed).is_ok());
         assert!(token.may(Access::Session).is_err());
         assert!(token.may(Access::Local).is_err());
+        assert!(token.may(Access::Owner).is_err());
         assert!(account(&[], true).may(Access::Session).is_ok());
         assert!(Caller::Anyone.may(Access::Anyone).is_ok());
     }

@@ -129,7 +129,7 @@ pub fn operations() -> Vec<Operation<WorkerContext>> {
     let spec = |name, summary, input| Spec {
         name,
         summary,
-        access: Access::Local,
+        access: Access::Owner,
         input,
     };
     vec![

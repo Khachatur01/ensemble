@@ -156,7 +156,7 @@ through an operation:
 | settings | where | holds |
 | --- | --- | --- |
 | the hub's settings | typed rows of its core's database, `hub/core/database.db`, on the computer that runs the hub | the core: `owner`, its `ann_pool` (its providers and their models), how people join and sign in, the `roles`; and its modules' settings: the knowledge base's `distill` and `embed` models, `recall` and `intake_filter`, and the task tracker's `integrations` and `task_picker` |
-| the worker machine's settings | typed rows of its core's database, `worker/core/database.db`, one per computer | `name`, `workspace`, `hub`, whether it is paused and its note (designed, not built), and its `ann_pool`: the providers its harnesses run on, each with the most calls it takes at once, and the models of them a person added, each shared or not, each LLM with the most tokens it answers in alone (`max_answer_tokens`); and its `harnesses`, those a person added, at most one of each kind (`claude-code`, `codex`, `opencode`, `builtin`), each found or missing, with its command, how long and how many steps a run may take and how many run at once, `builtin`'s most tokens of answer per call, and the models of their own vendor's added to `claude-code` and `codex` (`harness_models`) |
+| the worker machine's settings | typed rows of its core's database, `worker/core/database.db`, one per computer | `name`, `workspace`, `hub`, `paused` and `pause_note` (`settings.pause`), and its `ann_pool`: the providers its harnesses run on, each with the most calls it takes at once, and the models of them a person added, each shared or not, each LLM with the most tokens it answers in alone (`max_answer_tokens`); and its `harnesses`, those a person added, at most one of each kind (`claude-code`, `codex`, `opencode`, `builtin`), each found or missing, with its command, how long and how many steps a run may take and how many run at once, `builtin`'s most tokens of answer per call, and the models of their own vendor's added to `claude-code` and `codex` (`harness_models`) |
 
 No setting has a default: a new hub or worker machine starts with every one written
 (`HubSettings::starting`, `WorkerSettings::starting`), and a missing one is
@@ -528,7 +528,7 @@ projects it has no folder for, one that says it is connected, one per project wh
 without a token to sign in, and a short one for `hello` when it signs in or
 says its status; and, when it shares models or reaches other worker machines', a
 relay socket at `/relay` for model calls, whose frames `ensemble_link::relay`
-describes. This is version 16 of the protocol. It makes no HTTP request
+describes. This is version 17 of the protocol. It makes no HTTP request
 to the hub.
 
 | for | the worker machine asks | the hub sends |
@@ -536,7 +536,7 @@ to the hub.
 | a token, on a link without one | `login` (a name, a password and the client's name, `worker <name>`) or `join` (a join code and the client's name), each answered with a new access token of the client's own, named after it | |
 | who it is | `hello` (who am I, which permissions) | |
 | tasks | each with its `project`: `tasks`, `task`, `task_claim`, `task_renew`, `task_release`, `task_finish`, `task_give_back` (with why), `task_gate` (a task's gate, or none, while it neither runs nor has ended), `task_confirm_gate` (the gate of a task given to the account), `task_reassign` (to another account, as a task of its own there) and `task_choose` (the assignment of a task the decision model was not sure of); and across projects, `tasks_waiting` (the account's tasks the hub offers this worker machine) | |
-| worker machines | `worker` (I am a worker machine: name, version, whether I am paused and why, the harnesses that may run, each with how many runs it takes and the models it drives, what each is and its abilities, and my providers' limits), `worker_busy` (the runs going on on each harness and provider, whenever that changes), `workers` (mine, each with what it runs on, how busy it is and the models it shares) | requests the worker machine answers, for its own account (not built): `operations` (its operations and their schemas) and `operate` (run one of them, with who asked) |
+| worker machines | `worker` (I am a worker machine: name, version, whether I am paused and why, the harnesses that may run, each with how many runs it takes and the models it drives, what each is and its abilities, and my providers' limits), `worker_busy` (the runs going on on each harness and provider, whenever that changes), `workers` (mine, with `hub_version`, each with its version, pause state, what it runs on, how busy it is and the models it shares), `worker_result` (the answer to a `worker_call`) | `worker_call` events the worker machine answers for its own account: `operations` (its `Access::Owner` operations and their schemas) and `operate` (run one of them, with who asked) |
 | model calls, on the relay socket | the models it shares, by provider, and how many calls each provider takes at once, then calls to other worker machines' models: `open` (the worker machine and the provider), the request's body in chunks, `end`, or `cancel` | the answers to its calls, and calls to the models it shares, which it answers: `head`, the body in chunks, `done`, or `error` |
 
 `login` and `join` are the hub's operations `token.login` and `token.join`,
@@ -1401,7 +1401,7 @@ one place, and an admin never reconfigures someone else's (see the next section)
 
 ### A worker machine managed from the hub
 
-(Decided 2026-12-01; not built.) A person sets up and manages their worker
+(Decided 2026-12-01; built: step 34.) A person sets up and manages their worker
 machines from the web UI, as they would with `ensemble-worker` on the machine, and the hub keeps none
 of it. A worker machine's settings, keys and logins are kept on its computer
 alone, and the hub knows of it only what it says while it is connected. GitLab's runners
@@ -1776,13 +1776,16 @@ crate holds it today.
     by `knowledge status`; the web UI's "Where the vault is pushed", with
     its warning.)
 34. A worker machine set up and managed from the web UI, kept on its
-    computer alone. (Not yet: "Add a worker machine", a join code and what
-    to run; `worker.operations` and `worker.operate` over the link, for the
-    worker machine's own account with a session, its operations open to
-    their owner (`Access::Owner`) but `login`, `join` and `logout`, changes
-    kept on it as made through the hub, keys passed through and never kept;
-    `settings.pause` with a note; its version in `worker`; the web UI's
-    worker machine page.)
+    computer alone. (Done: "Add a worker machine" with a join code and what
+    to run for the CLI, NixOS and Home Manager; `worker.operations` and
+    `worker.operate` over the link (`worker_call` / `worker_result`, link
+    protocol 17), for the worker machine's own account with a session, its
+    operations open to their owner (`Access::Owner`) except `login`, `join`
+    and `logout`, changes kept on it as `<account> (hub)` with secrets
+    masked and nothing kept by the hub; `settings.pause` with a note applied
+    live without restarting, excluded from the task picker while running
+    tasks finish and shared models stay shared; its version in `worker` and
+    `hub_version` in `workers`; the web UI's worker machine page `/workers/:name`.)
 35. Later: the task tracker's integrations with Jira, GitLab and Anning;
     the hub's `connectors` module (Telegram bot, Google calendar/mail/…,
     Microsoft 365 calendar/mail/…); a mobile app over the REST API; the

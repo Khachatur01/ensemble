@@ -46,6 +46,7 @@ impl Change {
         Change {
             who: match caller {
                 Caller::Account { name, .. } => name.clone(),
+                Caller::Owner { account } => format!("{account} (hub)"),
                 Caller::Local => "local".into(),
                 Caller::Anyone => "anyone".into(),
             },
@@ -131,6 +132,21 @@ impl<S: Clone> Kept<S> {
         let mut settings = self.read()?;
         edit(&mut settings)?;
         self.keep(&settings, &change)
+    }
+
+    /// Make `edit` to the settings, and keep the result with `change`, if it
+    /// loads, without telling `on_change`: for a change the running process
+    /// applies itself without starting again.
+    pub fn change_quiet(
+        &self,
+        change: Change,
+        edit: impl FnOnce(&mut S) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut settings = self.read()?;
+        edit(&mut settings)?;
+        self.check(&settings)
+            .map_err(|e| Error::new(Code::Invalid, format!("nothing was changed: {e}")))?;
+        self.store.write(&settings, &change).map_err(Error::failed)
     }
 
     /// Keep `settings` in place of those kept, with `change`, if they load.
@@ -223,12 +239,29 @@ mod tests {
         assert!(err.message.contains("nothing was changed: too big"));
         assert_eq!(kept.read().unwrap(), 5);
 
+        {
+            let log = &memory.0.lock().unwrap().1;
+            assert_eq!(log.len(), 2);
+            assert_eq!(
+                (log[1].who.as_str(), log[1].operation.as_str()),
+                ("ana", "count.set")
+            );
+            assert_eq!(log[1].input, json!({ "to": 5, "key": "(hidden)" }));
+        }
+
+        // A worker's owner acting through the hub is recorded as `<account> (hub)`
+        // and its secrets are still hidden; `change_quiet` skips `on_change`.
+        let owner = Caller::Owner {
+            account: "ana".into(),
+        };
+        kept.change_quiet(Change::new(&owner, &SET, &input), |n| {
+            *n = 6;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(kept.read().unwrap(), 6);
         let log = &memory.0.lock().unwrap().1;
-        assert_eq!(log.len(), 2);
-        assert_eq!(
-            (log[1].who.as_str(), log[1].operation.as_str()),
-            ("ana", "count.set")
-        );
-        assert_eq!(log[1].input, json!({ "to": 5, "key": "(hidden)" }));
+        assert_eq!(log[2].who, "ana (hub)");
+        assert_eq!(log[2].input, json!({ "to": 5, "key": "(hidden)" }));
     }
 }

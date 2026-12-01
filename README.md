@@ -449,9 +449,11 @@ An account's own work is operations too, which only the running hub answers,
 each as the worker machines' link and MCP do, the permission it needs checked:
 `task.projects`, `task.list`, `task.show`, `task.create`, `task.answer`,
 `task.gate`, `task.confirm-gate`, `task.reassign`, `task.choose` and `task.cancel`
-(`tasks`), `worker.list`, the worker machines that work for you with what each runs
-tasks on (`tasks`), `knowledge.share` (`share`) and `knowledge.find`
-(`recall`).
+(`tasks`), `worker.list`, the worker machines that work for you with their
+version, pause state and what each runs tasks on (`tasks`), `worker.operations`
+and `worker.operate` (a session of the worker's own account: list and run the
+worker's own `Access::Owner` operations over its link; the hub keeps no record
+of them), `knowledge.share` (`share`) and `knowledge.find` (`recall`).
 
 Errors are `{"error": "..."}` with 400, 401, 403, 404, 405, 409 or 429.
 
@@ -473,8 +475,13 @@ hub. It shows what your account may do:
 - **Tasks**, by project: each task with its state and the question it asks,
   made, answered, given a gate, given to someone else, its gate confirmed
   when someone gave it to you, and cancelled.
-- **Worker machines**: those connected now that work for you, and what each runs
-  tasks on.
+- **Worker machines**: those connected now that work for you, with their
+  version (flagging a mismatch with the hub's), pause state, harnesses and
+  shared models; "Add a worker machine" makes a join code with commands for
+  the CLI, NixOS and Home Manager; and each worker's own page manages its
+  settings, pause state, harnesses, providers, models and history over its
+  link (the hub keeps none of it, and subscription logins for Claude Code
+  and Codex stay in the computer's terminal).
 - **Knowledge**: recall the notes about a topic, and share what is worth
   keeping, for you alone or for the hub.
 - **Account**: your access tokens and join codes, each shown once, your
@@ -1412,6 +1419,7 @@ $ ensemble-hub settings sessions 12                  # hours a login lasts
 $ ensemble-hub settings lockout --failures 5 --minutes 15
 $ ensemble-worker settings name laptop
 $ ensemble-worker settings workspace ~/code
+$ ensemble-worker settings pause "upgrading GPU"     # --off resumes; runs already going finish, shared models stay shared
 $ ensemble-hub settings show [--json]                # every setting; ensemble-worker's alike
 $ ensemble-hub settings history                      # who changed what, when, with which operation
 $ ensemble-hub settings import "$(cat hub.json)"     # settings another hub's `settings show --json` printed

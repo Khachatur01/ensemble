@@ -105,6 +105,9 @@ pub struct Queue<'e> {
     /// Whether it runs only what a model answers alone, for a project the
     /// worker has no folder for.
     answers_only: bool,
+    /// When set, the worker is paused: take no new task, while runs already
+    /// going finish.
+    paused: Arc<AtomicBool>,
     inner: Mutex<Inner>,
     /// Signalled whenever something starts or ends.
     changed: Notify,
@@ -121,9 +124,16 @@ impl<'e> Queue<'e> {
             lease: LEASE,
             runs,
             answers_only: false,
+            paused: Arc::new(AtomicBool::new(false)),
             inner: Mutex::new(Inner::default()),
             changed: Notify::new(),
         }
+    }
+
+    /// Take no new task while `paused` is set; runs already going finish.
+    pub fn with_paused(mut self, paused: Arc<AtomicBool>) -> Self {
+        self.paused = paused;
+        self
     }
 
     /// Run only the tasks offered on a model alone, which need no folder:
@@ -242,6 +252,14 @@ impl<'e> Queue<'e> {
     /// One look at what to start: the tasks the hub offers this worker,
     /// each claimed with the pair the hub chose for it once that is free.
     async fn look(&self) -> Looked {
+        if self.paused.load(Ordering::Relaxed) {
+            let closed = self.lock().closed;
+            return Looked {
+                claimed: Vec::new(),
+                closed,
+                unfit: Vec::new(),
+            };
+        }
         let all = self.scan().await;
         let means = self.ensemble.means();
         // Taken a pair for, to claim on the board.

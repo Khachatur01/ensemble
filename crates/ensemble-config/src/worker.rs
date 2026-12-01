@@ -30,6 +30,11 @@ pub struct Worker {
     /// The hub server it connects to, `ws://` or `wss://`, signed in to with
     /// `ensemble-worker login`. None: it uses no hub.
     pub hub: Option<String>,
+    /// Whether it takes no new task: runs already going finish, and the models
+    /// it shares stay shared.
+    pub paused: bool,
+    /// Why it is paused, if said.
+    pub pause_note: Option<String>,
     /// Its ANN pool: the providers its harnesses run on, and the models it
     /// shares.
     pub llm: AnnPool,
@@ -51,6 +56,10 @@ pub struct WorkerSettings {
     pub workspace: String,
     /// The hub it connects to, `ws://` or `wss://`. None: no hub.
     pub hub: Option<String>,
+    /// Whether it takes no new task.
+    pub paused: bool,
+    /// Why it is paused, if said.
+    pub pause_note: Option<String>,
     /// The providers its harnesses run on and the models they serve.
     pub ann_pool: AnnPoolSetting,
     /// The programs that drive an LLM to work in a repository, one of each
@@ -60,12 +69,14 @@ pub struct WorkerSettings {
 
 impl WorkerSettings {
     /// The settings a new worker starts with: `name`, working in `workspace`,
-    /// with no hub, no provider and no harness.
+    /// with no hub, not paused, no provider and no harness.
     pub fn starting(name: &str, workspace: &str) -> Self {
         WorkerSettings {
             name: name.to_string(),
             workspace: workspace.to_string(),
             hub: None,
+            paused: false,
+            pause_note: None,
             ann_pool: AnnPoolSetting::default(),
             harnesses: HarnessesSetting::default(),
         }
@@ -94,6 +105,15 @@ impl WorkerSettings {
                 "hub: '{h}' must start with ws:// or wss://, such as wss://hub.example.com"
             ));
         }
+        let pause_note = self
+            .pause_note
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(String::from);
+        if !self.paused && pause_note.is_some() {
+            problems.push("pause_note: a worker that is not paused has no pause note".into());
+        }
         let llm = crate::ann::pool(&self.ann_pool, true, env, &mut problems);
         self.harnesses.problems(&mut problems);
         if hub.is_none() && llm.models.iter().any(|m| m.shared) {
@@ -112,6 +132,8 @@ impl WorkerSettings {
                 name,
                 workspace,
                 hub,
+                paused: self.paused,
+                pause_note,
                 llm,
                 harnesses: self.harnesses.clone(),
                 source: source.to_path_buf(),

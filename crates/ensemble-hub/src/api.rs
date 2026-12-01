@@ -279,14 +279,7 @@ impl Server<'_> {
                     .operations()
                     .iter()
                     .filter(|op| caller.may(op.spec.access).is_ok())
-                    .map(|op| {
-                        json!({
-                            "name": op.spec.name,
-                            "summary": op.spec.summary,
-                            "input": op.spec.input_schema(),
-                            "fields": op.spec.input.iter().map(|f| f.name).collect::<Vec<_>>(),
-                        })
-                    })
+                    .map(|op| op.spec.describe())
                     .collect();
                 ok(json!({ "operations": operations }))
             }

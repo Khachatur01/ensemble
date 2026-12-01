@@ -50,6 +50,8 @@ const SHOWN: &[&str] = &[
     "model.set",
     "worker.models",
     "worker.list",
+    "worker.operations",
+    "worker.operate",
     "knowledge.models",
     "knowledge.embedding",
     "knowledge.recall",

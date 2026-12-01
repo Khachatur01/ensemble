@@ -117,6 +117,25 @@ const SHARE_FIELDS: &[Field] = &[
     ),
 ];
 const FIND: &[Field] = &[Field::text("query", "The topic to recall notes about.").required()];
+const WORKER_NAME: Field = Field::text(
+    "worker",
+    "The connected worker of yours to reach, such as laptop or ana/laptop.",
+)
+.required();
+const WORKER_OPS: &[Field] = &[WORKER_NAME];
+const WORKER_OPERATE: &[Field] = &[
+    WORKER_NAME,
+    Field::text(
+        "op",
+        "The worker's operation to run, such as settings.pause or harness.add.",
+    )
+    .required(),
+    Field::new(
+        "input",
+        Kind::Object,
+        "The operation's input, as a JSON object; empty object when left out.",
+    ),
+];
 
 #[derive(Deserialize)]
 struct Nothing {}
@@ -219,6 +238,18 @@ struct Share {
 #[derive(Deserialize)]
 struct Find {
     query: String,
+}
+
+#[derive(Deserialize)]
+struct WorkerNamed {
+    worker: String,
+}
+
+#[derive(Deserialize)]
+struct WorkerOperate {
+    worker: String,
+    op: String,
+    input: Option<Value>,
 }
 
 /// The operations the running hub answers.
@@ -409,6 +440,32 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
                 input: &[],
             },
             |c: &HubContext, caller: &Caller, _: Nothing| c.ask(caller, WORKERS, json!({})),
+        ),
+        operation(
+            Spec {
+                name: "worker.operations",
+                summary: "The operations one of your connected workers offers, with the JSON Schema of each.",
+                access: Access::Session,
+                input: WORKER_OPS,
+            },
+            |c: &HubContext, caller: &Caller, input: WorkerNamed| {
+                c.call_worker(caller, &input.worker, None)
+            },
+        ),
+        operation(
+            Spec {
+                name: "worker.operate",
+                summary: "Run one of a connected worker's operations on it, as its owner; the hub keeps no record of it.",
+                access: Access::Session,
+                input: WORKER_OPERATE,
+            },
+            |c: &HubContext, caller: &Caller, input: WorkerOperate| {
+                c.call_worker(
+                    caller,
+                    &input.worker,
+                    Some((&input.op, input.input.unwrap_or_else(|| json!({})))),
+                )
+            },
         ),
         operation(
             Spec {

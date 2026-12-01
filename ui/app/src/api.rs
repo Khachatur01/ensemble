@@ -91,6 +91,29 @@ pub async fn op(name: &str, input: Value) -> Result<Value, Failure> {
     call("POST", &format!("/api/v1/ops/{name}"), Some(&input)).await
 }
 
+/// Run the connected worker `worker`'s operation `name` with `input`, through
+/// the hub's `worker.operate`.
+pub async fn worker_op(worker: &str, name: &str, input: Value) -> Result<Value, Failure> {
+    op(
+        "worker.operate",
+        json!({ "worker": worker, "op": name, "input": input }),
+    )
+    .await
+}
+
+/// The WebSocket address matching the origin the browser reached the UI at
+/// (`https://…` → `wss://…`, `http://…` → `ws://…`).
+pub fn browser_ws() -> Option<String> {
+    let origin = web_sys::window()?.location().origin().ok()?;
+    if let Some(rest) = origin.strip_prefix("https://") {
+        Some(format!("wss://{rest}"))
+    } else {
+        origin
+            .strip_prefix("http://")
+            .map(|rest| format!("ws://{rest}"))
+    }
+}
+
 /// Sign in with a password: the hub keeps the session in its cookie.
 pub async fn sign_in(name: &str, password: &str) -> Result<Value, Failure> {
     let body = json!({ "name": name, "password": password });

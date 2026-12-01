@@ -14,7 +14,7 @@ use serde_json::Value;
 /// The version of what is said here. The worker sends it as the
 /// [`VERSION_HEADER`] of every link it opens, and a hub refuses one of
 /// another version, or of none, before anything else.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 /// The path of a worker's link on the hub's port.
 pub const PATH: &str = "/link";
 /// The header of the upgrade that carries the worker's [`VERSION`].
@@ -131,7 +131,8 @@ pub const TASK_METHODS: [&str; 16] = [
     TASK_CHOOSE,
 ];
 
-/// This connection is a worker, said once it connects: `{name, harnesses:
+/// This connection is a worker, said once it connects and again whenever its
+/// pause state changes: `{name, version, paused, pause_note, harnesses:
 /// [{harness, max_concurrent, models: [{model, provider, tier, context_window,
 /// tools, abilities}]}], alone: [{model, provider, tier, context_window, tools,
 /// abilities}], providers: {<name>: max_concurrent}}`, each of its harnesses
@@ -148,12 +149,20 @@ pub const WORKER: &str = "worker";
 /// the runs going on on each harness and holding a call of each provider.
 /// Answered with `{}`.
 pub const WORKER_BUSY: &str = "worker_busy";
-/// The account's workers connected now: `{}`, answered with `{workers:
-/// [{worker, harnesses, alone, providers, busy, models}]}`, each with what it
-/// runs on, as [`WORKER`] says, how busy it is, as [`WORKER_BUSY`] says, and
-/// the models it shares, `[{provider, id, kind}]`, as its relay socket
-/// offered them.
+/// The account's workers connected now: `{}`, answered with `{hub_version,
+/// workers: [{worker, version, paused, pause_note, harnesses, alone,
+/// providers, busy, models}]}`, each with what it runs on, as [`WORKER`] says,
+/// how busy it is, as [`WORKER_BUSY`] says, and the models it shares,
+/// `[{provider, id, kind}]`, as its relay socket offered them.
 pub const WORKERS: &str = "workers";
+/// An event the hub sends a connected worker to list its operations or run one
+/// for its owner: `{call, kind, account, op?, input?}`, where `kind` is
+/// `"operations"` or `"operate"`. Answered by the worker with
+/// [`WORKER_RESULT`].
+pub const WORKER_CALL: &str = "worker_call";
+/// A worker's answer to a [`WORKER_CALL`] event: `{call, ok}` or `{call,
+/// error}`, where `error` is an `ensemble_ops::Error` as JSON.
+pub const WORKER_RESULT: &str = "worker_result";
 
 /// The most a WebSocket message may be: a model call's request, and some
 /// room.
