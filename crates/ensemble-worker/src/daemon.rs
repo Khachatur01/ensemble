@@ -1,28 +1,28 @@
-//! `ensemble-runner serve`: the runner, the one long-running process that
+//! `ensemble-worker serve`: the worker, the one long-running process that
 //! runs tasks on this computer, on its harnesses and its ANN pool.
 //!
 //! It works in its workspace, the folder its settings name: each git
 //! repository directly inside it is a project, named for its folder, and gets
-//! a worker that runs the tasks the hub keeps for that project ([`Queue`]).
+//! a repository loop that runs the tasks the hub keeps for that project ([`Queue`]).
 //! Like a person handed work, it also looks on the hub for the
 //! account's tasks in projects it has no folder for: it clones
 //! the `repository` such a task names into the workspace, asks on the task
 //! where the project is when it names none, and gives the task back, saying
 //! why, when this computer cannot clone it. A task a model answers alone needs
-//! no folder: a worker of such tasks answers them for a project it has none
+//! no folder: a loop of such tasks answers them for a project it has none
 //! for. The workspace and the hub are
 //! looked at again every [`RESCAN`], so a repository added or cloned later
-//! gets a worker too. With a hub, the runner also keeps one link that says it
-//! is connected, with what it runs tasks on (`worker`). Its socket takes the
-//! operations `ensemble-runner …` asks of it.
+//! gets a loop too. With a hub, the worker also keeps one link that says it
+//! is connected, with what it runs tasks on (`presence`). Its socket takes the
+//! operations `ensemble-worker …` asks of it.
 //!
-//! What it keeps for a repository lives as long as the runner, so it is
+//! What it keeps for a repository lives as long as the worker, so it is
 //! leaked on purpose.
 
-use crate::cmd::runner::RunnerContext;
+use crate::cmd::worker::WorkerContext;
 use ensemble_agents::means::Means;
 use ensemble_agents::router::Ensemble;
-use ensemble_config::Runner;
+use ensemble_config::Worker;
 use ensemble_link::Link;
 use ensemble_link::Token;
 use ensemble_ops::local::{self, STOP, read_line};
@@ -39,38 +39,38 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 
-/// How long stopping waits for the workers' running tasks to be put back.
+/// How long stopping waits for the loops' running tasks to be put back.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 /// How often the workspace is looked at for repositories added since, and
-/// the hub for tasks in projects the runner has no folder for.
+/// the hub for tasks in projects the worker has no folder for.
 const RESCAN: Duration = Duration::from_secs(30);
 /// Seconds that stand in for [`RESCAN`], when set: for tests, which cannot
 /// wait half a minute.
-const RESCAN_VARIABLE: &str = "ENSEMBLE_RUNNER_RESCAN_SECONDS";
+const RESCAN_VARIABLE: &str = "ENSEMBLE_WORKER_RESCAN_SECONDS";
 /// The most a clone of a task's repository may take.
 const CLONE_LIMIT: Duration = Duration::from_secs(600);
 
-/// What a runner keeps for one repository of its workspace.
+/// What a worker keeps for one repository of its workspace.
 struct Repository {
     queue: &'static Queue<'static>,
 }
 
-/// The runner: what it runs tasks on, and the repositories it works in.
+/// The worker: what it runs tasks on, and the repositories it works in.
 pub struct Daemon<'a> {
-    runner: Runner,
+    worker: Worker,
     /// The hub server it names, and its token, replaced when you sign in again.
     hub: Option<(String, Token)>,
-    /// Its harnesses and its ANN pool, shared by every repository's worker.
+    /// Its harnesses and its ANN pool, shared by every repository's loop.
     means: Arc<Means>,
-    /// The runner's operations, and what they are given here.
-    operations: (&'a Registry<RunnerContext>, RunnerContext),
-    /// The repositories with a worker, by their folder.
+    /// The worker's operations, and what they are given here.
+    operations: (&'a Registry<WorkerContext>, WorkerContext),
+    /// The repositories with a loop, by their folder.
     open: Mutex<HashMap<PathBuf, Repository>>,
-    /// The projects it has no folder for with a worker of the tasks a model
+    /// The projects it has no folder for with a loop of the tasks a model
     /// answers alone, by name.
     answering: Mutex<HashMap<String, Repository>>,
-    /// The repositories' workers, which stopping waits for.
-    workers: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    /// The repositories' loops, which stopping waits for.
+    loops: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// Its link to the hub for the tasks it has no folder for.
     hub_link: Option<Link>,
     /// Whether the hub could not be asked at the last look, so that is said
@@ -80,60 +80,60 @@ pub struct Daemon<'a> {
 }
 
 impl<'a> Daemon<'a> {
-    /// A runner from `runner`, running tasks on `means`.
+    /// A worker from `worker`, running tasks on `means`.
     pub fn new(
-        runner: Runner,
+        worker: Worker,
         hub: Option<(String, Token)>,
         means: Arc<Means>,
-        operations: &'a Registry<RunnerContext>,
+        operations: &'a Registry<WorkerContext>,
         say: &'a (dyn Fn(&str) + Sync),
     ) -> Result<Self, String> {
         let operations = {
             let hub = hub.clone();
             let relink = move || match &hub {
                 Some((url, token)) => read_token_again(url, token),
-                None => Err("the runner names no hub".to_string()),
+                None => Err("the worker names no hub".to_string()),
             };
-            (operations, RunnerContext::running(relink)?)
+            (operations, WorkerContext::running(relink)?)
         };
         Ok(Daemon {
             hub_link: hub
                 .as_ref()
                 .map(|(url, token)| Link::with_token(url, token.clone())),
             hub_down: AtomicBool::new(false),
-            runner,
+            worker,
             hub,
             means,
             operations,
             open: Mutex::new(HashMap::new()),
             answering: Mutex::new(HashMap::new()),
-            workers: Mutex::new(Vec::new()),
+            loops: Mutex::new(Vec::new()),
             say,
         })
     }
 
-    /// Run the workers of the workspace's repositories, and take what is asked
+    /// Run the loops of the workspace's repositories, and take what is asked
     /// on `socket`, until [`STOP`] is set.
     pub async fn serve(&self, socket: &Path) -> Result<(), String> {
-        let workspace = &self.runner.workspace;
+        let workspace = &self.worker.workspace;
         std::fs::create_dir_all(workspace)
             .map_err(|e| format!("cannot make the workspace {}: {e}", workspace.display()))?;
         let listener = local::listen(socket)?;
         (self.say)(&format!(
-            "runner '{}' works in {}",
-            self.runner.name,
+            "worker '{}' works in {}",
+            self.worker.name,
             workspace.display()
         ));
         if self.hub.is_none() {
             (self.say)(
-                "it names no hub, so it has no tasks to run; `ensemble-runner login <url>` names one",
+                "it names no hub, so it has no tasks to run; `ensemble-worker login <url>` names one",
             );
         } else if !self.means.can_run() {
             (self.say)(
-                "it runs no task: it has no harness with a model it can drive, and no LLM in its ANN pool; `ensemble-runner harness list` and `ensemble-runner model list` say what it has",
+                "it runs no task: it has no harness with a model it can drive, and no LLM in its ANN pool; `ensemble-worker harness list` and `ensemble-worker model list` say what it has",
             );
         }
-        // What is asked on the socket is answered while the runner looks for
+        // What is asked on the socket is answered while the worker looks for
         // work, and while it clones.
         let answering = async {
             while !STOP.load(Ordering::Relaxed) {
@@ -146,7 +146,7 @@ impl<'a> Daemon<'a> {
                     (self.say)(&format!("a request was refused: {e}"));
                 }
             }
-            // Gone at once, so a command asks no runner that stops.
+            // Gone at once, so a command asks no worker that stops.
             drop(listener);
             let _ = std::fs::remove_file(socket);
         };
@@ -169,10 +169,10 @@ impl<'a> Daemon<'a> {
         for repository in self.answering.lock().unwrap().values() {
             repository.queue.close();
         }
-        let workers = std::mem::take(&mut *self.workers.lock().unwrap());
+        let loops = std::mem::take(&mut *self.loops.lock().unwrap());
         let stopped = async {
-            for worker in workers {
-                let _ = worker.await;
+            for handle in loops {
+                let _ = handle.await;
             }
         };
         let _ = tokio::time::timeout(STOP_GRACE, stopped).await;
@@ -180,7 +180,7 @@ impl<'a> Daemon<'a> {
     }
 
     /// Answer the one line asked on `stream`: `{"op": …, "input": …}` runs
-    /// one of the runner's operations (`local`), and answers what it did.
+    /// one of the worker's operations (`local`), and answers what it did.
     async fn answer(&self, mut stream: UnixStream) -> Result<(), String> {
         let line = read_line(&mut stream).await?;
         let asked = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_default();
@@ -198,25 +198,25 @@ impl<'a> Daemon<'a> {
             .map_err(|e| e.to_string())
     }
 
-    /// Give each git repository of the workspace a worker, when it has none
-    /// yet, and stop the workers of those that went away. Without a hub there
-    /// are no tasks, and so no workers.
+    /// Give each git repository of the workspace a loop, when it has none
+    /// yet, and stop the loops of those that went away. Without a hub there
+    /// are no tasks, and so no loops.
     fn scan(&self) {
         let Some((url, token)) = &self.hub else {
             return;
         };
-        let found = repositories(&self.runner.workspace);
+        let found = repositories(&self.worker.workspace);
         let mut open = self.open.lock().unwrap();
         open.retain(|dir, repository| {
             let there = found.contains(dir);
             if !there {
                 repository.queue.close();
-                (self.say)(&format!("{} went away: its worker stops", dir.display()));
+                (self.say)(&format!("{} went away: its loop stops", dir.display()));
             }
             there
         });
         // A project that has a folder now has its answers run by its folder's
-        // worker.
+        // loop.
         self.answering
             .lock()
             .unwrap()
@@ -242,10 +242,10 @@ impl<'a> Daemon<'a> {
         }
     }
 
-    /// Look on the hub for the tasks that wait for a runner in a project this
+    /// Look on the hub for the tasks that wait for a worker in a project this
     /// one has no folder for, and get each such project: clone the
     /// repository a task names into the workspace, where the next scan gives
-    /// it a worker; ask on the task where the project is when none names one;
+    /// it a loop; ask on the task where the project is when none names one;
     /// and give the task back, saying why, when this computer cannot clone it.
     /// A project whose task waits for an answer is left until it has one.
     async fn find_projects(&self) {
@@ -255,7 +255,7 @@ impl<'a> Daemon<'a> {
         if !self.means.can_run() {
             return;
         }
-        let waiting = match ensemble_tasks::board::waiting(link, &self.runner.name).await {
+        let waiting = match ensemble_tasks::board::waiting(link, &self.worker.name).await {
             Ok(found) => {
                 self.hub_down.store(false, Ordering::Relaxed);
                 found
@@ -269,7 +269,7 @@ impl<'a> Daemon<'a> {
                 return;
             }
         };
-        let workspace = &self.runner.workspace;
+        let workspace = &self.worker.workspace;
         let mut projects: BTreeMap<String, Vec<Waiting>> = BTreeMap::new();
         for w in waiting {
             let dir = workspace.join(&w.project);
@@ -277,13 +277,13 @@ impl<'a> Daemon<'a> {
                 continue;
             }
             // A model alone answers it: no folder is needed.
-            if matches!(&w.task.pick, Pick::Offered { worker } if worker.alone()) {
+            if matches!(&w.task.pick, Pick::Offered { assignment } if assignment.alone()) {
                 self.answer_in(&w.project, url, token);
                 continue;
             }
             projects.entry(w.project.clone()).or_default().push(w);
         }
-        let me = self.runner.name.as_str();
+        let me = self.worker.name.as_str();
         for (project, tasks) in projects {
             // Asked already: its answer says where the project is.
             if tasks.iter().any(|w| w.task.question.is_some()) {
@@ -295,7 +295,7 @@ impl<'a> Daemon<'a> {
                 let why = format!(
                     "{} is there on {}, and is not a git repository",
                     dir.display(),
-                    self.runner.name
+                    self.worker.name
                 );
                 for w in &tasks {
                     self.give_back(&board, me, w, &why).await;
@@ -312,7 +312,7 @@ impl<'a> Daemon<'a> {
                 dir.display()
             ));
             if let Err(why) = clone(&repository, &dir).await {
-                let why = format!("{} cannot clone {repository}: {why}", self.runner.name);
+                let why = format!("{} cannot clone {repository}: {why}", self.worker.name);
                 let named = tasks
                     .iter()
                     .filter(|w| w.task.ticket.repository.as_deref() == Some(&repository));
@@ -323,7 +323,7 @@ impl<'a> Daemon<'a> {
         }
     }
 
-    /// Ask on task `w`, as the runner `me`, where its project is: the runner
+    /// Ask on task `w`, as the worker `me`, where its project is: the worker
     /// has no copy of it, and the task names no repository. The answer
     /// becomes the task's `repository`.
     async fn ask_where(&self, board: &RemoteBoard, me: &str, w: &Waiting) {
@@ -334,7 +334,7 @@ impl<'a> Daemon<'a> {
             _ => return,
         }
         let question = format!(
-            "The runner {me} has no copy of the project {project}: which repository should it clone? Answer with its git URL or path, such as git@github.com:you/{project}.git."
+            "The worker {me} has no copy of the project {project}: which repository should it clone? Answer with its git URL or path, such as git@github.com:you/{project}.git."
         );
         let end = End::Ask {
             question,
@@ -349,15 +349,15 @@ impl<'a> Daemon<'a> {
         }
     }
 
-    /// Give task `w` back, as the runner `me`, saying `why`, for another
-    /// runner.
+    /// Give task `w` back, as the worker `me`, saying `why`, for another
+    /// worker.
     async fn give_back(&self, board: &RemoteBoard, me: &str, w: &Waiting, why: &str) {
         let (id, project) = (w.task.id(), &w.project);
         match board.give_back(id, me, why).await {
             Ok(blocked) => (self.say)(&format!(
                 "gave task {id} of {project} back: {why}{}",
                 if blocked {
-                    "; no other runner connected that may take it is left, so it is blocked"
+                    "; no other worker connected that may take it is left, so it is blocked"
                 } else {
                     ""
                 }
@@ -366,16 +366,16 @@ impl<'a> Daemon<'a> {
         }
     }
 
-    /// Give `project`, which the runner has no folder for, a worker of the
+    /// Give `project`, which the worker has no folder for, a loop of the
     /// tasks of it a model answers alone, when it has none yet. What it keeps
-    /// of its runs is in the runner's folder, under `answers/<project>`.
+    /// of its runs is in the worker's folder, under `answers/<project>`.
     fn answer_in(&self, project: &str, url: &str, token: &Token) {
         let mut answering = self.answering.lock().unwrap();
         if answering.contains_key(project) {
             return;
         }
-        let state = match ensemble_core::state::RunnerDir::this() {
-            Ok(runner) => runner.path().join("answers").join(project),
+        let state = match ensemble_core::state::WorkerDir::this() {
+            Ok(worker) => worker.path().join("answers").join(project),
             Err(e) => {
                 (self.say)(&format!("{project}: cannot answer its tasks: {e}"));
                 return;
@@ -386,33 +386,33 @@ impl<'a> Daemon<'a> {
             return;
         }
         let mut ensemble = Ensemble::new(self.means.clone(), None).with_state(state.clone());
-        if let Ok(runner) = ensemble_core::state::RunnerDir::this() {
-            ensemble = ensemble.with_records(runner.records());
+        if let Ok(worker) = ensemble_core::state::WorkerDir::this() {
+            ensemble = ensemble.with_records(worker.records());
         }
         let ensemble: &'static Ensemble = Box::leak(Box::new(ensemble));
         let board = RemoteBoard::with_token(url, token.clone(), project);
         let queue: &'static Queue<'static> = Box::leak(Box::new(
-            Queue::new(ensemble, Runs::new(&state), board, &self.runner.name).answers_only(),
+            Queue::new(ensemble, Runs::new(&state), board, &self.worker.name).answers_only(),
         ));
         match ensemble_core::lock::acquire(&state) {
             Ok(lock) => {
-                let worker = tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let _lock = lock;
                     queue.work().await;
                 });
-                self.workers.lock().unwrap().push(worker);
+                self.loops.lock().unwrap().push(handle);
                 (self.say)(&format!(
                     "answering the tasks of {project} a model answers alone, with no folder for it"
                 ));
             }
             Err(pid) => (self.say)(&format!(
-                "{project}: process {pid} answers its tasks; this runner leaves them to it"
+                "{project}: process {pid} answers its tasks; this worker leaves them to it"
             )),
         }
         answering.insert(project.to_string(), Repository { queue });
     }
 
-    /// A worker for the repository `dir`, which runs the tasks the hub at
+    /// A repository loop for `dir`, which runs the tasks the hub at
     /// `url` keeps for its project, the folder's name.
     fn start(&self, dir: &Path, url: &str, token: &Token) -> Result<Repository, String> {
         let project = dir
@@ -420,8 +420,8 @@ impl<'a> Daemon<'a> {
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or("it has no name to keep tasks under")?;
         let mut ensemble = Ensemble::new(self.means.clone(), Some(dir.to_path_buf()));
-        if let Ok(runner) = ensemble_core::state::RunnerDir::this() {
-            ensemble = ensemble.with_records(runner.records());
+        if let Ok(worker) = ensemble_core::state::WorkerDir::this() {
+            ensemble = ensemble.with_records(worker.records());
         }
         let ensemble: &'static Ensemble = Box::leak(Box::new(ensemble));
         let state = ensemble.state_dir().map_err(|e| e.to_string())?;
@@ -431,24 +431,24 @@ impl<'a> Daemon<'a> {
             ensemble,
             runs,
             board,
-            &self.runner.name,
+            &self.worker.name,
         )));
-        // One worker per repository: another process that has it runs its
+        // One loop per repository: another process that has it runs its
         // tasks.
         match ensemble_core::lock::acquire(&state) {
             Ok(lock) => {
-                let worker = tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let _lock = lock;
                     queue.work().await;
                 });
-                self.workers.lock().unwrap().push(worker);
+                self.loops.lock().unwrap().push(handle);
                 (self.say)(&format!(
                     "working on the tasks of {project} in {}",
                     dir.display()
                 ));
             }
             Err(pid) => (self.say)(&format!(
-                "{}: process {pid} runs its tasks; this runner leaves them to it",
+                "{}: process {pid} runs its tasks; this worker leaves them to it",
                 dir.display()
             )),
         }
@@ -518,17 +518,17 @@ pub(crate) fn repositories(workspace: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Read the token of the hub at `url` again, as `ensemble-runner login` kept
+/// Read the token of the hub at `url` again, as `ensemble-worker login` kept
 /// it, into `token`, which every link to the hub follows. What it did.
 fn read_token_again(url: &str, token: &Token) -> Result<String, String> {
     let kept = crate::kept::Tokens::load()?
         .get(url)
         .map(String::from)
-        .ok_or_else(|| format!("no token is kept for {url}; `ensemble-runner login {url}`"))?;
+        .ok_or_else(|| format!("no token is kept for {url}; `ensemble-worker login {url}`"))?;
     if !token.set(&kept) {
-        return Ok(format!("the runner uses this token for {url} already"));
+        return Ok(format!("the worker uses this token for {url} already"));
     }
     Ok(format!(
-        "signed in to {url} again: the runner uses the new token"
+        "signed in to {url} again: the worker uses the new token"
     ))
 }

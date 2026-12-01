@@ -24,14 +24,14 @@ ureq = "3"
 # and completions for the shells.
 clap = { version = "4", features = ["derive", "wrap_help", "string"] }
 clap_complete = "4"
-# Async HTTP for what streams for long: a runner's model calls. Already in the
+# Async HTTP for what streams for long: a worker's model calls. Already in the
 # tree through harness-rs, with these features.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # killpg: a time limit or a cancel must take an agent CLI's whole process tree
 # down, and std can signal one pid. Already in the tree via ureq, so this costs
 # no extra compilation.
 libc = "0.2"
-# The link between a runner and a hub server: one WebSocket on tokio, TLS through
+# The link between a worker and a hub server: one WebSocket on tokio, TLS through
 # rustls, which ureq already brings.
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 # The hub server's accounts and task deliveries: Turso, the Rust rewrite of
@@ -40,7 +40,7 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["c
 turso = { version = "=0.8.3", default-features = false }
 # Hashing hub tokens and making new ones; already in the tree through rustls.
 ring = "0.17"
-# The async runtime. Agents, the link and the runner run on it; harness-rs, the
+# The async runtime. Agents, the link and the worker run on it; harness-rs, the
 # built-in agent's loop, is async too.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "net", "signal", "fs"] }
 tokio-util = "0.7"
@@ -66,13 +66,13 @@ ensemble-link = { path = "crates/ensemble-link" }
 ensemble-agents = { path = "crates/ensemble-agents" }
 ensemble-tasks = { path = "crates/ensemble-tasks" }
 ensemble-hub = { path = "crates/ensemble-hub" }
-ensemble-runner = { path = "crates/ensemble-runner" }
+ensemble-worker = { path = "crates/ensemble-worker" }
 
 [package]
 name = "ensemble"
 version.workspace = true
 edition.workspace = true
-description = "An agentic development system: a hub of services (task tracking, knowledge, integrations) that client agents reach over MCP, and runners of computing power (agents, model servers). Two executables: ensemble-hub and ensemble-runner."
+description = "An agentic development system: a hub of services (task tracking, knowledge, integrations) that client agents reach over MCP, and workers of computing power (agents, model servers). Two executables: ensemble-hub and ensemble-worker."
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
@@ -85,12 +85,12 @@ name = "ensemble-hub"
 path = "src/bin/ensemble-hub.rs"
 
 [[bin]]
-name = "ensemble-runner"
-path = "src/bin/ensemble-runner.rs"
+name = "ensemble-worker"
+path = "src/bin/ensemble-worker.rs"
 
 [dependencies]
 ensemble-hub.workspace = true
-ensemble-runner.workspace = true
+ensemble-worker.workspace = true
 
 [dev-dependencies]
 # Only the test helpers of the workspace's own crates, and what the

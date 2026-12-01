@@ -59,7 +59,7 @@ pub struct AgentStats {
     pub commands: Vec<String>,
 }
 
-/// The runs of one repository, on the means of the runner.
+/// The runs of one repository, on the means of the worker.
 pub struct Ensemble {
     means: Arc<Means>,
     workdir: Option<PathBuf>,
@@ -92,7 +92,7 @@ impl Ensemble {
         self
     }
 
-    /// What the runner has to run tasks on.
+    /// What the worker has to run tasks on.
     pub fn means(&self) -> &Arc<Means> {
         &self.means
     }
@@ -133,7 +133,7 @@ impl Ensemble {
                 .ok_or_else(|| Error::Unsupported {
                     backend: provider.to_string(),
                     detail: format!(
-                        "the provider of {} is not in the runner's ANN pool",
+                        "the provider of {} is not in the worker's ANN pool",
                         spec.name
                     ),
                 })
@@ -186,7 +186,7 @@ impl Ensemble {
             .ok_or_else(|| Error::Unsupported {
                 backend: alone.provider.clone(),
                 detail: format!(
-                    "the provider of {} is not in the runner's ANN pool",
+                    "the provider of {} is not in the worker's ANN pool",
                     alone.name()
                 ),
             })?;
@@ -356,7 +356,7 @@ mod tests {
     use ensemble_config::{AnnPool, Harness, HarnessKind, HarnessModel, Tier};
     use ensemble_core::workspace::testing::TempDir;
 
-    /// A runner whose one harness is Claude Code, run as `program`, on
+    /// A worker whose one harness is Claude Code, run as `program`, on
     /// sonnet.
     fn ensemble(program: &str, records: &Path) -> (Ensemble, Arc<Means>) {
         let claude = Harness {

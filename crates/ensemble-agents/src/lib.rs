@@ -1,5 +1,5 @@
 //! Running a task once: the harnesses (`external`), how one run is started
-//! (`spec`), what the runner has to run it on and what is busy (`means`),
+//! (`spec`), what the worker has to run it on and what is busy (`means`),
 //! gates, a git worktree per task (`worktree`), and the router that runs the
 //! pair the hub chose (`router`). Runs are async, on `runtime`.
 

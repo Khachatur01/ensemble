@@ -1,13 +1,13 @@
 //! The hub's tasks, kept in the task tracker's database per account and
-//! project and leased to runners, as `ensemble_tasks::board` says. [`DbBoard`] is one project's
+//! project and leased to workers, as `ensemble_tasks::board` says. [`DbBoard`] is one project's
 //! tasks of one account; [`Service`] answers the link's task methods with
-//! them, as the server passes those on ([`TaskService`]), with the runners
+//! them, as the server passes those on ([`TaskService`]), with the workers
 //! connected now that may take an account's tasks ([`Present`]), which say
 //! whether a task given back is blocked.
 //!
-//! The hub's task picker (`crate::dispatch`) chooses the worker of each task,
-//! a runner of its account and the harness and the model it runs it on, and
-//! offers it to that runner alone, which claims it. A run that ends without
+//! The hub's task picker (`crate::dispatch`) chooses the assignment of each task,
+//! a worker of its account and the harness and the model it runs it on, and
+//! offers it to that worker alone, which claims it. A run that ends without
 //! ending the task (it stopped, asked, gave it back, or its gate failed)
 //! sends it back to be chosen again, what came of the run kept as an
 //! attempt the next choice is told of.
@@ -22,8 +22,8 @@ use ensemble_link::protocol::{
 use ensemble_store::{self as store, Value as Sql};
 use ensemble_tasks::board::{Board, Cancelled, Claim, End, LEASE, Progress, Renewal, Waiting};
 use ensemble_tasks::tasks::{
-    Attempt, Decision, Detail, Gate, GateFailed, GivenBack, Moved, Outcome, Pick, Status, Task,
-    Ticket, Worker, utc,
+    Assignment, Attempt, Decision, Detail, Gate, GateFailed, GivenBack, Moved, Outcome, Pick,
+    Status, Task, Ticket, utc,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -102,21 +102,21 @@ pub trait TaskService: Sync {
 pub struct Asker<'a> {
     /// The signed-in account.
     pub user: &'a str,
-    /// The runners connected now that may take an account's tasks.
-    pub runners: &'a (dyn Fn(&str) -> Vec<Present> + Sync),
+    /// The workers connected now that may take an account's tasks.
+    pub workers: &'a (dyn Fn(&str) -> Vec<Present> + Sync),
     /// Whether a task may be given to an account: an active one whose role
     /// has `tasks`, or why not.
     pub accounts: &'a (dyn Fn(&str) -> Result<(), String> + Sync),
 }
 
-/// A runner connected now that may take an account's tasks: one that runs
+/// A worker connected now that may take an account's tasks: one that runs
 /// tasks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Present {
     /// Its name, as its claims name it.
     pub name: String,
-    /// Its workers: each harness with each model it can drive.
-    pub workers: Vec<Worker>,
+    /// Its assignments: each harness with each model it can drive.
+    pub assignments: Vec<Assignment>,
 }
 
 /// A task as the hub keeps it.
@@ -129,23 +129,23 @@ struct Record {
     reply: String,
     lease: Option<Lease>,
     interrupted_on: Option<String>,
-    /// The runner whose folder its work is in, when that work cannot move.
+    /// The worker whose folder its work is in, when that work cannot move.
     pinned_to: Option<String>,
     /// Where its work was pushed when a run last stopped.
     progress: Option<Progress>,
     /// Asked to stop while it ran.
     cancel: bool,
     result: Option<Outcome>,
-    /// The runners that gave it back, and why.
+    /// The workers that gave it back, and why.
     given_back: Vec<GivenBack>,
     /// Given to its account with a gate it has not confirmed.
     gate_unconfirmed: bool,
     moves: Vec<Moved>,
-    /// Where choosing its worker stands.
+    /// Where choosing its assignment stands.
     pick: Pick,
     /// Counts the times its pick went back to undecided.
     round: u64,
-    /// Every decision of its worker, oldest first: what a person chose is
+    /// Every decision of its assignment, oldest first: what a person chose is
     /// kept, to learn from.
     decisions: Vec<Decision>,
     /// Its runs that did not end it.
@@ -161,7 +161,7 @@ struct Question {
     asked: String,
     text: String,
     answer: Option<String>,
-    /// Asked by a runner with no copy of the project: its answer is where the
+    /// Asked by a worker with no copy of the project: its answer is where the
     /// project's repository is.
     repository: bool,
 }
@@ -174,7 +174,7 @@ struct Lease {
 }
 
 impl Record {
-    /// The runner whose lease has not run out.
+    /// The worker whose lease has not run out.
     fn holder(&self, now: u64) -> Option<&str> {
         self.lease
             .as_ref()
@@ -186,14 +186,14 @@ impl Record {
         self.questions.last().filter(|q| q.answer.is_none())
     }
 
-    /// Send its pick back to undecided, for the hub to choose its worker
-    /// again; what the run on the worker it was offered to came to, when it
+    /// Send its pick back to undecided, for the hub to choose its assignment
+    /// again; what the run on the assignment it was offered to came to, when it
     /// ran, is kept as an attempt.
     fn again(&mut self, outcome: Option<String>) {
-        if let (Some(outcome), Pick::Offered { worker }) = (outcome, &self.pick) {
+        if let (Some(outcome), Pick::Offered { assignment }) = (outcome, &self.pick) {
             self.attempts.push(Attempt {
                 at: utc(SystemTime::now()),
-                worker: worker.clone(),
+                assignment: assignment.clone(),
                 outcome,
             });
         }
@@ -201,7 +201,7 @@ impl Record {
         self.round += 1;
     }
 
-    /// Whether every runner of `present` that may take it gave it back, when
+    /// Whether every worker of `present` that may take it gave it back, when
     /// it has been given back at all and has not ended. Not known without
     /// them.
     fn blocked(&self, present: Option<&[Present]>) -> bool {
@@ -212,11 +212,11 @@ impl Record {
             && !self.given_back.is_empty()
             && present
                 .iter()
-                .all(|r| self.given_back.iter().any(|g| g.runner == r.name))
+                .all(|r| self.given_back.iter().any(|g| g.worker == r.name))
     }
 
-    /// The task as runners and clients see it; whether it is blocked as
-    /// `present`, the account's connected runners, say.
+    /// The task as workers and clients see it; whether it is blocked as
+    /// `present`, the account's connected workers, say.
     fn task(&self, now: u64, present: Option<&[Present]>) -> Task {
         Task {
             ticket: self.ticket.clone(),
@@ -227,7 +227,7 @@ impl Record {
                 .filter(|_| self.result.is_none())
                 .map(str::to_string),
             interrupted_on: match (&self.lease, &self.interrupted_on) {
-                // Its runner stopped renewing.
+                // Its worker stopped renewing.
                 (Some(l), _) if l.until <= now && self.result.is_none() => Some(l.node.clone()),
                 (None, Some(node)) if self.result.is_none() => Some(node.clone()),
                 _ => None,
@@ -245,7 +245,7 @@ impl Record {
         }
     }
 
-    /// The task with what it said. A runner's question where the project is
+    /// The task with what it said. A worker's question where the project is
     /// is not the run's, so it is not in what the run is told it asked.
     fn detail(&self, now: u64, present: Option<&[Present]>) -> Detail {
         let asked: Vec<&Question> = self.questions.iter().filter(|q| !q.repository).collect();
@@ -284,7 +284,7 @@ pub struct DbBoard {
     dir: PathBuf,
     owner: String,
     project: String,
-    /// The runners connected now that may take the account's tasks, when
+    /// The workers connected now that may take the account's tasks, when
     /// known: whether a task given back is blocked depends on them.
     present: Option<Vec<Present>>,
 }
@@ -299,10 +299,10 @@ impl DbBoard {
         }
     }
 
-    /// The same, knowing that `runners` that may take the account's tasks are
+    /// The same, knowing that `workers` that may take the account's tasks are
     /// connected now.
-    pub fn with_runners(mut self, runners: &[Present]) -> Self {
-        self.present = Some(runners.to_vec());
+    pub fn with_workers(mut self, workers: &[Present]) -> Self {
+        self.present = Some(workers.to_vec());
         self
     }
 
@@ -457,7 +457,7 @@ impl DbBoard {
 
     /// Give task `id` to the account `to`, in a project of the same name,
     /// with the notes `notes` recalls for it as `to` may see them: its id
-    /// there. Not one that runs or has ended, whose work is in a runner's
+    /// there. Not one that runs or has ended, whose work is in a worker's
     /// folder, or that waits for another task or another waits for. Its
     /// gate, someone else's command to `to`, waits for `to` to confirm it.
     pub fn reassign(
@@ -545,8 +545,8 @@ impl DbBoard {
 
     /// Lease task `id` to `node` for `seconds`, if it may start: offered to
     /// `node`, not ended, not waiting on an answer or another task, not
-    /// running on another runner, and not pinned to one.
-    /// A runner that claims a task it held before, such as after it started
+    /// running on another worker, and not pinned to one.
+    /// A worker that claims a task it held before, such as after it started
     /// again, gets it back. Unless the run is `movable`, the task is pinned
     /// to `node`.
     pub fn take(&self, id: &str, node: &str, seconds: u64, movable: bool) -> Result<Claim, String> {
@@ -575,7 +575,7 @@ impl DbBoard {
             {
                 return refused(&format!("it runs on {holder}"));
             }
-            if let Some(given) = r.given_back.iter().find(|g| g.runner == node) {
+            if let Some(given) = r.given_back.iter().find(|g| g.worker == node) {
                 return refused(&format!("{node} gave it back: {}", given.why));
             }
             if let Some(pinned) = r.pinned_to.as_ref().filter(|p| *p != node) {
@@ -584,10 +584,10 @@ impl DbBoard {
                 ));
             }
             match &r.pick {
-                Pick::Offered { worker } if worker.runner == node => {}
+                Pick::Offered { assignment } if assignment.worker == node => {}
                 _ if r.holder(now) == Some(node) => {}
-                Pick::Offered { worker } => {
-                    return refused(&format!("it is offered to {}", worker.runner));
+                Pick::Offered { assignment } => {
+                    return refused(&format!("it is offered to {}", assignment.worker));
                 }
                 _ => return refused(&format!("it is not offered to {node}")),
             }
@@ -709,7 +709,7 @@ impl DbBoard {
                         answer: None,
                         repository,
                     });
-                    // The runner asked, not the run: what the run last said
+                    // The worker asked, not the run: what the run last said
                     // stays.
                     if !repository {
                         r.reply = reply;
@@ -722,7 +722,7 @@ impl DbBoard {
     }
 
     /// Answer the question task `id` waits on. The answer to where its project
-    /// is becomes its `repository`. Answered, it is offered to every runner
+    /// is becomes its `repository`. Answered, it is offered to every worker
     /// again, those that gave it back too.
     pub fn reply(&self, id: &str, text: &str) -> Result<(), String> {
         self.change(id, |r, _| {
@@ -742,7 +742,7 @@ impl DbBoard {
     }
 
     /// `node` gives task `id` back, saying `why`, and does not take it again;
-    /// a claim of its own on it ends. Whether the task is blocked now: every runner
+    /// a claim of its own on it ends. Whether the task is blocked now: every worker
     /// connected that may take it gave it back, as far as the board knows who
     /// is connected.
     pub fn give_back(&self, id: &str, node: &str, why: &str) -> Result<bool, String> {
@@ -754,9 +754,9 @@ impl DbBoard {
             if r.lease.as_ref().is_some_and(|l| l.node == node) {
                 r.lease = None;
             }
-            r.given_back.retain(|g| g.runner != node);
+            r.given_back.retain(|g| g.worker != node);
             r.given_back.push(GivenBack {
-                runner: node.to_string(),
+                worker: node.to_string(),
                 why: why.trim().to_string(),
             });
             r.again(Some(format!("{node} gave it back: {}", why.trim())));
@@ -780,11 +780,11 @@ impl DbBoard {
             // A model alone cannot run a gate: what was chosen for it is
             // chosen again.
             let alone = match &r.pick {
-                Pick::Offered { worker } => worker.alone(),
+                Pick::Offered { assignment } => assignment.alone(),
                 Pick::Decided => r
                     .decisions
                     .last()
-                    .is_some_and(|d| d.candidates.iter().any(Worker::alone)),
+                    .is_some_and(|d| d.candidates.iter().any(Assignment::alone)),
                 _ => false,
             };
             if gate.is_some() && alone {
@@ -797,7 +797,7 @@ impl DbBoard {
     }
 
     /// Confirm the gate of task `id`, given to the account by another, so its
-    /// runners take it.
+    /// workers take it.
     pub fn confirm_gate(&self, id: &str) -> Result<(), String> {
         self.change(id, |r, _| {
             if !r.gate_unconfirmed {
@@ -808,7 +808,7 @@ impl DbBoard {
         })
     }
 
-    /// Keep `decision` of task `id`'s worker, and where its pick stands now,
+    /// Keep `decision` of task `id`'s assignment, and where its pick stands now,
     /// when it is still undecided in `round`: false when its pick moved on
     /// meanwhile, and the decision is not kept.
     pub fn decide(
@@ -840,22 +840,22 @@ impl DbBoard {
         })
     }
 
-    /// Offer task `id`, decided, to `worker`'s runner: false when it is not
+    /// Offer task `id`, decided, to `assignment`'s worker: false when it is not
     /// decided any more.
-    pub fn offer(&self, id: &str, worker: &Worker) -> Result<bool, String> {
+    pub fn offer(&self, id: &str, assignment: &Assignment) -> Result<bool, String> {
         self.change(id, |r, _| {
             if r.pick != Pick::Decided || r.result.is_some() {
                 return Ok(false);
             }
             r.pick = Pick::Offered {
-                worker: worker.clone(),
+                assignment: assignment.clone(),
             };
             Ok(true)
         })
     }
 
     /// Send task `id`'s pick back to undecided, unless it runs, has ended or
-    /// a person chose its worker: its decision is not to be kept, such as
+    /// a person chose its assignment: its decision is not to be kept, such as
     /// when what it was chosen of changed. Whether it did.
     pub fn reconsider(&self, id: &str) -> Result<bool, String> {
         self.change(id, |r, now| {
@@ -878,11 +878,12 @@ impl DbBoard {
         })
     }
 
-    /// Take back the offer of task `id` to `runner`, which went away before it
+    /// Take back the offer of task `id` to `worker`, which went away before it
     /// ran it, for it to be chosen again. Whether it did.
-    pub fn withdraw(&self, id: &str, runner: &str) -> Result<bool, String> {
+    pub fn withdraw(&self, id: &str, worker: &str) -> Result<bool, String> {
         self.change(id, |r, now| {
-            let offered = matches!(&r.pick, Pick::Offered { worker } if worker.runner == runner);
+            let offered =
+                matches!(&r.pick, Pick::Offered { assignment } if assignment.worker == worker);
             if !offered || r.holder(now).is_some() || r.result.is_some() {
                 return Ok(false);
             }
@@ -891,29 +892,31 @@ impl DbBoard {
         })
     }
 
-    /// Offer task `id` to `worker` at once, with no decision, unless it has
+    /// Offer task `id` to `assignment` at once, with no decision, unless it has
     /// ended: for tests, which have no decision model to ask.
-    pub fn put_on(&self, id: &str, worker: &Worker) -> Result<(), String> {
+    pub fn put_on(&self, id: &str, assignment: &Assignment) -> Result<(), String> {
         self.change(id, |r, _| {
             if r.result.is_some() {
                 return Err(format!("{id} has ended"));
             }
             r.pick = Pick::Offered {
-                worker: worker.clone(),
+                assignment: assignment.clone(),
             };
             Ok(())
         })
     }
 
-    /// Its account chooses the worker of task `id`, as the decision models
+    /// Its account chooses the assignment of task `id`, as the decision models
     /// were not sure: kept with their decision, to learn from, and the task
     /// is offered to it once it is free.
-    pub fn choose(&self, id: &str, worker: &Worker) -> Result<(), String> {
+    pub fn choose(&self, id: &str, assignment: &Assignment) -> Result<(), String> {
         self.change(id, |r, _| {
             if !matches!(r.pick, Pick::NeedsChoice { .. }) {
-                return Err(format!("{id} does not wait for you to choose its worker."));
+                return Err(format!(
+                    "{id} does not wait for you to choose its assignment."
+                ));
             }
-            if worker.alone() && r.ticket.gate.is_some() {
+            if assignment.alone() && r.ticket.gate.is_some() {
                 return Err(format!(
                     "{id} has a gate, which runs in a worktree: a model alone cannot work on it."
                 ));
@@ -921,14 +924,14 @@ impl DbBoard {
             let Some(decision) = r.decisions.last_mut() else {
                 return Err(format!("{id} has no decision to choose from."));
             };
-            decision.picked_by_person = Some(worker.clone());
-            decision.candidates = vec![worker.clone()];
+            decision.picked_by_person = Some(assignment.clone());
+            decision.candidates = vec![assignment.clone()];
             r.pick = Pick::Decided;
             Ok(())
         })
     }
 
-    /// Cancel task `id`: at once when it has not started, by its runner when it
+    /// Cancel task `id`: at once when it has not started, by its worker when it
     /// runs.
     pub fn stop(&self, id: &str) -> Result<Cancelled, String> {
         self.change(id, |r, now| {
@@ -1080,14 +1083,14 @@ impl Board for DbBoard {
     }
 }
 
-/// Every task of `owner`'s, in every project, offered to `runner`, a runner of
+/// Every task of `owner`'s, in every project, offered to `worker`, a worker of
 /// `owner`'s: not ended, not waiting for its gate to be confirmed, not given
-/// back by it, and neither running on nor pinned to another runner. The
-/// runner looks for the projects it has no copy of among them.
+/// back by it, and neither running on nor pinned to another worker. The
+/// worker looks for the projects it has no copy of among them.
 pub fn waiting(
     dir: &Path,
     owner: &str,
-    runner: &str,
+    worker: &str,
     present: &[Present],
 ) -> Result<Vec<Waiting>, String> {
     let rows = with(dir, async |c| {
@@ -1106,12 +1109,12 @@ pub fn waiting(
         };
         let r: Record =
             serde_json::from_str(&data).map_err(|e| format!("a task is unreadable: {e}"))?;
-        let mine = |n: &str| n == runner;
-        let offered = matches!(&r.pick, Pick::Offered { worker } if mine(&worker.runner));
+        let mine = |n: &str| n == worker;
+        let offered = matches!(&r.pick, Pick::Offered { assignment } if mine(&assignment.worker));
         if !offered
             || r.result.is_some()
             || r.gate_unconfirmed
-            || r.given_back.iter().any(|g| mine(&g.runner))
+            || r.given_back.iter().any(|g| mine(&g.worker))
             || r.holder(now).is_some_and(|h| !mine(h))
             || r.pinned_to.as_deref().is_some_and(|p| !mine(p))
         {
@@ -1254,9 +1257,9 @@ impl TaskService for Service {
             }
         };
         if method == TASKS_WAITING {
-            let runner = text("runner")?;
-            let own = (asker.runners)(user);
-            let tasks = waiting(&self.dir, user, runner, &own)?;
+            let worker = text("worker")?;
+            let own = (asker.workers)(user);
+            let tasks = waiting(&self.dir, user, worker, &own)?;
             return Ok(json!({ "tasks": tasks }));
         }
         if method == TASK_PROJECTS {
@@ -1266,7 +1269,7 @@ impl TaskService for Service {
         if project.contains(['/', '\\']) || project.starts_with('.') {
             return Err(format!("{method}: '{project}' is not a project name"));
         }
-        let board = DbBoard::new(&self.dir, user, project).with_runners(&(asker.runners)(user));
+        let board = DbBoard::new(&self.dir, user, project).with_workers(&(asker.workers)(user));
         match method {
             TASKS => Ok(json!({ "tasks": board.list()? })),
             TASK => Ok(json!({ "task": board.detail(text("id")?)? })),
@@ -1348,21 +1351,22 @@ impl TaskService for Service {
             }
             TASK_CANCEL => Ok(json!({ "cancel": board.stop(text("id")?)? })),
             TASK_CHOOSE => {
-                let worker: Worker = serde_json::from_value(parsed("worker")?).map_err(|e| {
-                    format!("{method}: `worker` is {{runner, harness, model}}: {e}")
-                })?;
-                let theirs = (asker.runners)(user);
-                if !theirs.iter().any(|r| r.workers.contains(&worker)) {
+                let assignment: Assignment = serde_json::from_value(parsed("assignment")?)
+                    .map_err(|e| {
+                        format!("{method}: `assignment` is {{worker, harness, model}}: {e}")
+                    })?;
+                let theirs = (asker.workers)(user);
+                if !theirs.iter().any(|r| r.assignments.contains(&assignment)) {
                     return Err(format!(
-                        "{method}: none of your runners connected now has {}",
-                        worker.name()
+                        "{method}: none of your workers connected now has {}",
+                        assignment.name()
                     ));
                 }
-                board.choose(text("id")?, &worker)?;
+                board.choose(text("id")?, &assignment)?;
                 Ok(json!({ "chosen": true }))
             }
             TASK_GIVE_BACK => {
-                let blocked = board.give_back(text("id")?, text("runner")?, text("why")?)?;
+                let blocked = board.give_back(text("id")?, text("worker")?, text("why")?)?;
                 Ok(json!({ "blocked": blocked }))
             }
             other => Err(format!("no method `{other}`")),
@@ -1370,11 +1374,11 @@ impl TaskService for Service {
     }
 }
 
-/// A worker of `runner`, for tests.
+/// An assignment of `worker`, for tests.
 #[cfg(test)]
-pub(crate) fn worker(runner: &str) -> Worker {
-    Worker {
-        runner: runner.into(),
+pub(crate) fn assignment(worker: &str) -> Assignment {
+    Assignment {
+        worker: worker.into(),
         harness: "opencode".into(),
         model: "local:qwen3.5:9b".into(),
     }
@@ -1403,7 +1407,7 @@ mod tests {
         seconds: u64,
         movable: bool,
     ) -> Result<Claim, String> {
-        b.put_on(id, &worker(node))?;
+        b.put_on(id, &assignment(node))?;
         b.take(id, node, seconds, movable)
     }
 
@@ -1553,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_put_back_is_free_for_any_runner() {
+    fn a_task_put_back_is_free_for_any_worker() {
         let tmp = TempDir::new();
         let b = board(&tmp);
         let id = b.add(&draft("A", "t")).unwrap();
@@ -1575,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn work_that_cannot_move_waits_for_its_runner_and_work_that_can_is_carried_on() {
+    fn work_that_cannot_move_waits_for_its_worker_and_work_that_can_is_carried_on() {
         let tmp = TempDir::new();
         let b = board(&tmp);
         // In the desk's folder: it stays with the desk.
@@ -1700,24 +1704,24 @@ mod tests {
         assert_eq!(ended.field("model").as_deref(), Some("local:qwen3.5:9b"));
     }
 
-    /// A runner of ana's connected now that runs tasks.
+    /// A worker of ana's connected now that runs tasks.
     fn present(name: &str) -> Present {
         Present {
             name: name.into(),
-            workers: Vec::new(),
+            assignments: Vec::new(),
         }
     }
 
-    /// No runner connected.
+    /// No worker connected.
     fn nobody(_: &str) -> Vec<Present> {
         Vec::new()
     }
 
-    /// `user` asking, with no runner connected.
+    /// `user` asking, with no worker connected.
     fn alone(user: &str) -> Asker<'_> {
         Asker {
             user,
-            runners: &nobody,
+            workers: &nobody,
             accounts: &anyone,
         }
     }
@@ -1731,7 +1735,7 @@ mod tests {
     }
 
     #[test]
-    fn a_person_chooses_a_worker_of_a_runner_of_theirs_connected_now() {
+    fn a_person_chooses_an_assignment_of_a_worker_of_theirs_connected_now() {
         let tmp = TempDir::new();
         let service = Service::new(&tmp.0);
         let b = board(&tmp);
@@ -1739,27 +1743,27 @@ mod tests {
         let desk = |_: &str| {
             vec![Present {
                 name: "desk".into(),
-                workers: vec![worker("desk")],
+                assignments: vec![assignment("desk")],
             }]
         };
         let asker = Asker {
             user: "ana",
-            runners: &desk,
+            workers: &desk,
             accounts: &anyone,
         };
-        let choose = |w: Worker| {
+        let choose = |w: Assignment| {
             service.handle(
                 &asker,
                 TASK_CHOOSE,
-                &json!({ "project": "shop", "id": id, "worker": w }),
+                &json!({ "project": "shop", "id": id, "assignment": w }),
             )
         };
-        let err = choose(worker("laptop")).unwrap_err();
+        let err = choose(assignment("laptop")).unwrap_err();
         assert!(
-            err.contains("none of your runners connected now has"),
+            err.contains("none of your workers connected now has"),
             "{err}"
         );
-        let err = choose(worker("desk")).unwrap_err();
+        let err = choose(assignment("desk")).unwrap_err();
         assert!(err.contains("does not wait for you to choose"), "{err}");
         b.change(&id, |r, _| {
             r.decisions.push(Decision {
@@ -1776,17 +1780,20 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        choose(worker("desk")).unwrap();
+        choose(assignment("desk")).unwrap();
         let t = b.detail(&id).unwrap().unwrap().task;
         assert_eq!(t.pick, Pick::Decided);
-        assert_eq!(t.decision.unwrap().picked_by_person, Some(worker("desk")));
+        assert_eq!(
+            t.decision.unwrap().picked_by_person,
+            Some(assignment("desk"))
+        );
     }
 
     #[test]
-    fn a_task_given_back_by_every_connected_runner_is_blocked() {
+    fn a_task_given_back_by_every_connected_worker_is_blocked() {
         let tmp = TempDir::new();
         let connected = [present("desk"), present("laptop")];
-        let b = board(&tmp).with_runners(&connected);
+        let b = board(&tmp).with_workers(&connected);
         let id = b.add(&draft("A", "t")).unwrap();
         assert_eq!(took(&b, &id, "desk", 60, true).unwrap(), Claim::Taken);
         // The laptop has not tried it yet.
@@ -1804,7 +1811,7 @@ mod tests {
         assert_eq!(
             t.given_back,
             [GivenBack {
-                runner: "desk".into(),
+                worker: "desk".into(),
                 why: "cannot reach the repository".into()
             }]
         );
@@ -1815,9 +1822,9 @@ mod tests {
         assert_eq!(b.list().unwrap()[0].given_back.len(), 2);
         // Without knowing who is connected, nothing is said to be blocked.
         assert!(!DbBoard::new(&tmp.0, "ana", "shop").list().unwrap()[0].blocked);
-        // A runner that has not given it back connects.
+        // A worker that has not given it back connects.
         let more = [present("desk"), present("gpu")];
-        let with_gpu = board(&tmp).with_runners(&more);
+        let with_gpu = board(&tmp).with_workers(&more);
         assert!(!with_gpu.list().unwrap()[0].blocked);
         assert_eq!(took(&with_gpu, &id, "gpu", 60, true).unwrap(), Claim::Taken);
         with_gpu.end(&id, "gpu", result("done"), None).unwrap();
@@ -1868,7 +1875,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_hears_of_the_tasks_waiting_in_every_project() {
+    fn a_worker_hears_of_the_tasks_waiting_in_every_project() {
         let tmp = TempDir::new();
         let shop = DbBoard::new(&tmp.0, "ana", "shop");
         let blog = DbBoard::new(&tmp.0, "ana", "blog");
@@ -1902,9 +1909,9 @@ mod tests {
             .unwrap();
         // Only what the hub offers desk.
         let not_offered = blog.add(&draft("Not offered", "t")).unwrap();
-        shop.put_on(&waits, &worker("desk")).unwrap();
-        blog.put_on(&asks, &worker("desk")).unwrap();
-        blog.put_on(&not_offered, &worker("laptop")).unwrap();
+        shop.put_on(&waits, &assignment("desk")).unwrap();
+        blog.put_on(&asks, &assignment("desk")).unwrap();
+        blog.put_on(&not_offered, &assignment("laptop")).unwrap();
         let found = waiting(&tmp.0, "ana", "desk", &[]).unwrap();
         let listed: Vec<(&str, &str)> = found
             .iter()
@@ -2005,7 +2012,7 @@ mod tests {
             ),
             ("ana", "bo", id.as_str())
         );
-        // Bo's runners do not take it, nor see it waiting, until Bo confirms its gate.
+        // Bo's workers do not take it, nor see it waiting, until Bo confirms its gate.
         assert!(
             waiting(&tmp.0, "bo", "desk", &[])
                 .unwrap()
@@ -2114,7 +2121,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_runner_reaches_its_tasks_through_the_hub() {
+    async fn a_worker_reaches_its_tasks_through_the_hub() {
         let tmp = TempDir::new();
         let hub =
             crate::server::testing::start_with_tasks(Box::leak(Box::new(Service::new(&tmp.0))));
@@ -2126,7 +2133,7 @@ mod tests {
             laptop.claim(&id, "laptop", LEASE, true).await.unwrap(),
             Claim::Refused("it is not offered to laptop".into())
         );
-        kept.put_on(&id, &worker("laptop")).unwrap();
+        kept.put_on(&id, &assignment("laptop")).unwrap();
         assert_eq!(
             laptop.claim(&id, "laptop", LEASE, true).await.unwrap(),
             Claim::Taken
@@ -2174,7 +2181,7 @@ mod tests {
         let kept = DbBoard::new(&tmp.0, "ana", "shop");
         let id = kept.add(&ticket).unwrap();
         // Asking is no end: nothing is given.
-        kept.put_on(&id, &worker("laptop")).unwrap();
+        kept.put_on(&id, &assignment("laptop")).unwrap();
         laptop.claim(&id, "laptop", LEASE, true).await.unwrap();
         let ask = End::Ask {
             question: "Which status codes?".into(),
@@ -2184,7 +2191,7 @@ mod tests {
         laptop.finish(&id, "laptop", ask, None).await.unwrap();
         assert!(given.lock().unwrap().is_empty());
         kept.reply(&id, "502 and 503").unwrap();
-        kept.put_on(&id, &worker("laptop")).unwrap();
+        kept.put_on(&id, &assignment("laptop")).unwrap();
         laptop.claim(&id, "laptop", LEASE, true).await.unwrap();
         laptop
             .finish(

@@ -1,7 +1,7 @@
 //! Turso databases, each a `database.db` in a folder only its owner may
 //! enter ([`with`]), with the tables its schema makes: the hub has one for
-//! its core and one for each module that keeps anything, a runner one
-//! for its core. What a hub's core and a runner's both keep, their settings'
+//! its core and one for each module that keeps anything, a worker one
+//! for its core. What a hub's core and a worker's both keep, their settings'
 //! audit log, the ANN pool and the keys of its providers, sealed, is [`kept`].
 //! [`open`] opens another Turso file, such as the knowledge vault's cache of
 //! its notes' vectors.
@@ -24,7 +24,7 @@ pub use ensemble_core::state::DB_FILE;
 /// How long an open waits for another process to let go of the file.
 const WAIT: Duration = Duration::from_secs(5);
 
-/// The tables a hub's core and a runner's both have: the keys kept,
+/// The tables a hub's core and a worker's both have: the keys kept,
 /// sealed, the ANN pool, and the audit log of their settings.
 const KEPT_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS secrets (
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS ann_providers (
     api_key_env TEXT,
     timeout_seconds INTEGER,
     max_concurrent INTEGER,
-    runner TEXT
+    worker TEXT
 );
 CREATE TABLE IF NOT EXISTS ann_models (
     provider TEXT NOT NULL,
@@ -75,7 +75,7 @@ pub fn with<T>(
     open(&dir.join(DB_FILE), schema, work)
 }
 
-/// Open the core database in `dir`, a hub's or a runner's: with the tables
+/// Open the core database in `dir`, a hub's or a worker's: with the tables
 /// both have, and those of `schema`, and run `work` on it.
 pub fn kept_with<T>(
     dir: &Path,

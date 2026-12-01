@@ -1,8 +1,8 @@
-//! What a hub's core and a runner's both keep in their database, as a GitLab
+//! What a hub's core and a worker's both keep in their database, as a GitLab
 //! instance keeps its application settings: the ANN pool, the keys of its
 //! providers, sealed, and the audit log of every change of their settings, made
 //! only through operations. The rest of their settings, typed tables of
-//! their own, the hub and the runner each keep themselves.
+//! their own, the hub and the worker each keep themselves.
 //!
 //! A key is kept sealed, AES-256-GCM, by a master key, `master.key`, a file
 //! beside the database made the first time a key is kept: without the
@@ -115,18 +115,18 @@ pub fn pool_rows(pool: &AnnPoolSetting) -> Vec<(&'static str, Vec<Value>)> {
                 int(*max_concurrent),
                 Value::Null,
             ],
-            ProviderSetting::Runner { runner } => vec![
+            ProviderSetting::Worker { worker } => vec![
                 txt(name),
                 txt(s.type_id()),
                 Value::Null,
                 Value::Null,
                 Value::Null,
                 Value::Null,
-                txt(runner),
+                txt(worker),
             ],
         };
         out.push((
-            "INSERT INTO ann_providers (name, type, base_url, api_key_env, timeout_seconds, max_concurrent, runner) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO ann_providers (name, type, base_url, api_key_env, timeout_seconds, max_concurrent, worker) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             row,
         ));
     }
@@ -186,7 +186,7 @@ pub async fn read_pool(c: &turso::Connection) -> Result<AnnPoolSetting, String> 
     let mut pool = AnnPoolSetting::default();
     for r in rows(
         c,
-        "SELECT name, type, base_url, api_key_env, timeout_seconds, max_concurrent, runner FROM ann_providers ORDER BY name",
+        "SELECT name, type, base_url, api_key_env, timeout_seconds, max_concurrent, worker FROM ann_providers ORDER BY name",
         vec![],
     )
     .await?
@@ -194,9 +194,9 @@ pub async fn read_pool(c: &turso::Connection) -> Result<AnnPoolSetting, String> 
         let name = some_text(&r[0], "ann_providers.name")?;
         let at = format!("ann_providers.{name}");
         let kind = some_text(&r[1], &at)?;
-        let s = if kind == ensemble_config::ann::RUNNER_PROVIDER {
-            ProviderSetting::Runner {
-                runner: some_text(&r[6], &format!("{at}.runner"))?,
+        let s = if kind == ensemble_config::ann::WORKER_PROVIDER {
+            ProviderSetting::Worker {
+                worker: some_text(&r[6], &format!("{at}.worker"))?,
             }
         } else {
             let base_url = some_text(&r[2], &format!("{at}.base_url"))?;
@@ -337,7 +337,7 @@ impl Env for Variables {
 pub struct Keys {
     dir: PathBuf,
     /// The command that keeps a provider's key, `ensemble-hub` or
-    /// `ensemble-runner`, for what is said.
+    /// `ensemble-worker`, for what is said.
     program: &'static str,
 }
 
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn a_variable_is_the_environments_then_a_key_kept() {
         let tmp = TempDir::new();
-        let keys = Keys::new(&tmp.0.join("runner"), "ensemble-runner");
+        let keys = Keys::new(&tmp.0.join("worker"), "ensemble-worker");
         keys.keep("ENSEMBLE_TEST_KEPT_KEY", Some("sk-1")).unwrap();
         let env = Variables::new(&keys).unwrap();
         assert_eq!(env.get("ENSEMBLE_TEST_KEPT_KEY").as_deref(), Some("sk-1"));

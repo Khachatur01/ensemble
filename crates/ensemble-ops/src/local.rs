@@ -1,5 +1,5 @@
 //! Operations run by the process whose state they change. A running hub or
-//! runner takes them on its local socket, which only its OS user may open: one
+//! worker takes them on its local socket, which only its OS user may open: one
 //! line asks `{"op": name, "input": {…}}`, and one answers `{"ok": output}` or
 //! `{"error": error}`, as the one who runs it asked (`Caller::Local`). When it
 //! is not running, the command line runs the operation itself, on the files
@@ -19,10 +19,10 @@ use tokio::net::{UnixListener, UnixStream};
 /// The longest line a socket takes.
 const MAX_LINE: usize = 64 * 1024;
 
-/// Set by SIGINT and SIGTERM, so that a running hub or runner stops cleanly.
+/// Set by SIGINT and SIGTERM, so that a running hub or worker stops cleanly.
 pub static STOP: AtomicBool = AtomicBool::new(false);
 
-/// Set with [`STOP`] when the running hub or runner stops to start again in the
+/// Set with [`STOP`] when the running hub or worker stops to start again in the
 /// same process, with its settings as they are now.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -42,7 +42,7 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
 
-/// Have the running hub or runner stop and start again, in this process.
+/// Have the running hub or worker stop and start again, in this process.
 pub fn restart() {
     RESTART.store(true, Ordering::Relaxed);
     STOP.store(true, Ordering::Relaxed);

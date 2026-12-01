@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Ensemble's hub and its executable, ensemble-hub: accounts and tokens, the tasks, the tracker inbox, MCP for client agents, the REST API, and the server runners connect to."
+description = "Ensemble's hub and its executable, ensemble-hub: accounts and tokens, the tasks, the tracker inbox, MCP for client agents, the REST API, and the server workers connect to."
 
 [dependencies]
 async-trait.workspace = true

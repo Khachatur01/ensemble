@@ -8,13 +8,13 @@
 //! | `settings.*`, `backend.*` and the goal operations (`crate::goals`) | admin |
 //! | `me.show` | any signed-in account |
 //! | `me.tracker`, `me.password`, `me.tokens`, `me.token`, `me.join-code`, `me.revoke`, `account.logout` | a session |
-//! | `runner.backends` | admin, of the running hub |
+//! | `worker.backends` | admin, of the running hub |
 //! | `account.register`, `account.login`, `token.login`, `token.join` | anyone |
 //!
 //! A **session** comes from logging in with the password, and only a session
 //! may change the password or make and revoke access tokens, so a stolen access
 //! token cannot make more. An **access token** may be narrowed by scopes, and
-//! is what clients use: a runner, an agent, a script. A client gets one of its
+//! is what clients use: a worker, an agent, a script. A client gets one of its
 //! own, named after it, with `token.login` (a password) or `token.join` (a
 //! **join code**, made by an admin or by the account's session and spent
 //! once), over the REST API or over the link, on a connection without a token.
@@ -137,7 +137,7 @@ pub struct HubContext {
     /// What the running hub does once its settings changed, and says of it:
     /// set by the hub ([`HubContext::when_changed`]); nothing otherwise.
     changed: Arc<OnceLock<Box<Changed>>>,
-    /// The models the connected runners share, by provider, as the running hub
+    /// The models the connected workers share, by provider, as the running hub
     /// lists them ([`HubContext::when_serving`]); nothing otherwise.
     offered: OnceLock<Box<Offered>>,
     /// Where the running hub listens ([`HubContext::listening`]); nothing
@@ -255,8 +255,8 @@ impl HubContext {
         })
     }
 
-    /// Have `runner.models` list what `offered` returns: the models the
-    /// runners connected to the running hub share, `[{runner, provider,
+    /// Have `worker.models` list what `offered` returns: the models the
+    /// workers connected to the running hub share, `[{worker, provider,
     /// max_concurrent, models: [{id, kind}]}]`.
     pub fn when_serving(&self, offered: impl Fn() -> Value + Send + Sync + 'static) {
         let _ = self.offered.set(Box::new(offered));
@@ -322,24 +322,24 @@ impl WithPool for HubContext {
         Ok(self.hub()?.llm)
     }
 
-    /// As the runner's relay socket offered them, while the hub runs.
-    fn shared_by(&self, runner: &str) -> Result<Vec<Found>, Error> {
+    /// As the worker's relay socket offered them, while the hub runs.
+    fn shared_by(&self, worker: &str) -> Result<Vec<Found>, Error> {
         let offered = self.offered.get().ok_or_else(|| {
             Error::new(
                 Code::Unavailable,
-                "only the running hub knows what the connected runners share; start it with `ensemble-hub serve`",
+                "only the running hub knows what the connected workers share; start it with `ensemble-hub serve`",
             )
         })?();
         let providers: Vec<&Value> = offered
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|o| o["runner"] == runner)
+            .filter(|o| o["worker"] == worker)
             .collect();
         if providers.is_empty() {
             return Err(Error::new(
                 Code::Unavailable,
-                format!("{runner} is not connected now, or shares no model"),
+                format!("{worker} is not connected now, or shares no model"),
             ));
         }
         Ok(providers
@@ -364,7 +364,7 @@ pub fn operations() -> Registry<HubContext> {
     let mut all = user_operations();
     all.extend(own_operations());
     all.extend(sign_in_operations());
-    all.push(runner_models());
+    all.push(worker_models());
     all.extend(crate::served::operations());
     all.extend(ensemble_backends::ops::operations::<HubContext>(
         Side::Hub,
@@ -448,7 +448,7 @@ fn token_note(c: &HubContext, name: &str, token: &str) -> String {
 /// What a new join code's owner is told.
 fn join_note(c: &HubContext, name: &str, code: &str) -> String {
     format!(
-        "This is {name}'s join code, shown once and good for one sign-in within {JOIN_HOURS} hours: a client of the hub at {} spends it for a token of its own, as `ensemble-runner join {} {code}` does.",
+        "This is {name}'s join code, shown once and good for one sign-in within {JOIN_HOURS} hours: a client of the hub at {} spends it for a token of its own, as `ensemble-worker join {} {code}` does.",
         hub_base(c),
         hub_url(c)
     )
@@ -482,7 +482,7 @@ pub(crate) fn hub_base(c: &HubContext) -> String {
     }
 }
 
-/// The address a runner names its hub by: the hub's, as a WebSocket's.
+/// The address a worker names its hub by: the hub's, as a WebSocket's.
 fn hub_url(c: &HubContext) -> String {
     hub_base(c)
         .replacen("https://", "wss://", 1)
@@ -682,7 +682,7 @@ fn user_operations() -> Vec<Operation<HubContext>> {
                 Ok(json!({
                     "name": input.name, "revoked": revoked,
                     "said": format!(
-                        "revoked {revoked} token(s) of {}; their runners and agents are signed out at their next request",
+                        "revoked {revoked} token(s) of {}; their workers and agents are signed out at their next request",
                         input.name
                     ),
                 }))
@@ -998,7 +998,7 @@ struct Join {
 
 const CLIENT: Field = Field::text(
     "client",
-    "What signs in, such as `runner laptop`: its new access token is named after it.",
+    "What signs in, such as `worker laptop`: its new access token is named after it.",
 )
 .required();
 const CLIENT_LOGIN: &[Field] = &[
@@ -1050,12 +1050,12 @@ fn sign_in_operations() -> Vec<Operation<HubContext>> {
     ]
 }
 
-/// The models the connected runners share.
-fn runner_models() -> Operation<HubContext> {
+/// The models the connected workers share.
+fn worker_models() -> Operation<HubContext> {
     operation(
             Spec {
-                name: "runner.models",
-                summary: "The models the connected runners share, each as a provider of type runner names it: what the hub's ANN pool may reach.",
+                name: "worker.models",
+                summary: "The models the connected workers share, each as a provider of type worker names it: what the hub's ANN pool may reach.",
                 access: ADMIN,
                 input: &[],
             },
@@ -1063,7 +1063,7 @@ fn runner_models() -> Operation<HubContext> {
                 Some(offered) => Ok(json!({ "shared": offered() })),
                 None => Err(Error::new(
                     Code::Unavailable,
-                    "only the running hub knows which runners are connected; start it with `ensemble-hub serve`",
+                    "only the running hub knows which workers are connected; start it with `ensemble-hub serve`",
                 )),
             },
         )
@@ -1073,7 +1073,7 @@ fn runner_models() -> Operation<HubContext> {
                 .into_iter()
                 .flatten()
                 .flat_map(|s| {
-                    let runner = s["runner"].as_str().unwrap_or_default().to_string();
+                    let worker = s["worker"].as_str().unwrap_or_default().to_string();
                     let provider = s["provider"].as_str().unwrap_or_default().to_string();
                     let most = s["max_concurrent"].clone();
                     s["models"]
@@ -1086,7 +1086,7 @@ fn runner_models() -> Operation<HubContext> {
                                 .map(|k| k.describe())
                                 .unwrap_or_default();
                             format!(
-                                "{runner}  {provider}:{}  {kind}  ({most} call(s) at once)",
+                                "{worker}  {provider}:{}  {kind}  ({most} call(s) at once)",
                                 m["id"].as_str().unwrap_or_default()
                             )
                         })
@@ -1094,7 +1094,7 @@ fn runner_models() -> Operation<HubContext> {
                 .collect();
             Said {
                 out: if lines.is_empty() {
-                    "No connected runner shares a model.".into()
+                    "No connected worker shares a model.".into()
                 } else {
                     lines.join("\n")
                 },

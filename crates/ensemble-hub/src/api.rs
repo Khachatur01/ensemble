@@ -458,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn tasks_knowledge_and_runners_are_operations_the_running_hub_answers() {
+    fn tasks_knowledge_and_workers_are_operations_the_running_hub_answers() {
         let tmp = ensemble_core::workspace::testing::TempDir::new();
         let service = crate::board::Service::new(&tmp.0);
         let hub = crate::server::testing::start_with_tasks(Box::leak(Box::new(service)));
@@ -564,8 +564,8 @@ mod tests {
         let (status, _) = op(&hub.rex, "task.projects", json!({}));
         assert_eq!(status, 403, "no `tasks`");
 
-        let (status, out) = op(&hub.ana, "runner.list", json!({}));
-        assert_eq!((status, out["runners"].clone()), (200, json!([])), "{out}");
+        let (status, out) = op(&hub.ana, "worker.list", json!({}));
+        assert_eq!((status, out["workers"].clone()), (200, json!([])), "{out}");
         let (status, shared) = op(
             &hub.ana,
             "knowledge.share",
@@ -801,7 +801,7 @@ mod tests {
             made["note"]
                 .as_str()
                 .unwrap()
-                .contains("ensemble-runner join"),
+                .contains("ensemble-worker join"),
             "{made}"
         );
         let code = made["code"].as_str().unwrap().to_string();
@@ -813,7 +813,7 @@ mod tests {
             block_on(ensemble_link::client::sign_in(
                 &hub.url,
                 ensemble_link::protocol::JOIN,
-                json!({"code": code, "client": "runner lab"}),
+                json!({"code": code, "client": "worker lab"}),
             ))
         };
         let token = join(&code).unwrap();

@@ -36,8 +36,8 @@ pub enum Route {
         TaskPage { project: String, id: String },
         #[route("/knowledge")]
         Knowledge {},
-        #[route("/runners")]
-        Runners {},
+        #[route("/workers")]
+        Workers {},
         #[route("/account")]
         Account {},
         #[route("/users")]
@@ -131,7 +131,7 @@ fn Shell() -> Element {
             nav {
                 if me.can("tasks") {
                     Link { to: Route::Projects {}, class: here("/tasks"), "Tasks" }
-                    Link { to: Route::Runners {}, class: here("/runners"), "Runners" }
+                    Link { to: Route::Workers {}, class: here("/workers"), "Workers" }
                 }
                 if me.can("recall") || me.can("share") {
                     Link { to: Route::Knowledge {}, class: here("/knowledge"), "Knowledge" }

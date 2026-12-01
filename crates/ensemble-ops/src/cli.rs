@@ -1,7 +1,7 @@
 //! The command line as an interface over operations, and what else the
-//! command lines of `ensemble-hub` and `ensemble-runner` share.
+//! command lines of `ensemble-hub` and `ensemble-worker` share.
 //!
-//! Each operation the one who runs a hub or a runner may run is a command,
+//! Each operation the one who runs a hub or a worker may run is a command,
 //! made from its spec. A name's dots are the command's path (`user.add` is
 //! `ensemble-hub user add`, `tasks.tracker.add` is `ensemble-hub tasks
 //! tracker add`), its fields its arguments: positional ones by

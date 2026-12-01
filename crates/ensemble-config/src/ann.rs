@@ -1,28 +1,28 @@
-//! The ANN pool of a hub or a runner: the artificial neural networks it may
+//! The ANN pool of a hub or a worker: the artificial neural networks it may
 //! call, in two layers. A **provider** is where models come from: a server it
-//! calls itself, or another runner, whose shared models it reaches through
-//! the hub (`type: runner`). A **model** is what a provider serves, an LLM, an
+//! calls itself, or another worker, whose shared models it reaches through
+//! the hub (`type: worker`). A **model** is what a provider serves, an LLM, an
 //! embedding model or a decision model, that a person added, as the provider said it is:
 //! nothing a provider serves is in the pool until a person adds it, and a
-//! runner may share what is through the hub.
+//! worker may share what is through the hub.
 //!
 //! A provider's name is unique in the pool, so whatever names a model (the
 //! hub's distiller and embedding model) names it as
 //! `<provider>:<id>`. A process reaches the providers it uses through the hub at
 //! a loopback address of its own ([`RelayAt`]), where each looks like any
-//! OpenAI-compatible server; a model of one is named there as the runner
+//! OpenAI-compatible server; a model of one is named there as the worker
 //! that shares it names it, `<its provider>:<id>`.
 
 use super::*;
 use serde::{Deserialize, Serialize};
 
 /// How long a call to a provider reached through the hub may take on the
-/// caller's side: the runner that serves it holds it to its own provider's
+/// caller's side: the worker that serves it holds it to its own provider's
 /// `timeout_seconds`, so this is only an upper bound.
 pub const RELAYED_TIMEOUT_SECONDS: u64 = 3600;
 
-/// The type of a provider that is another runner, reached through the hub.
-pub const RUNNER_PROVIDER: &str = "runner";
+/// The type of a provider that is another worker, reached through the hub.
+pub const WORKER_PROVIDER: &str = "worker";
 
 /// Where a process serves the providers it reaches through the hub: an
 /// address on loopback, `http://127.0.0.1:<port>`, and the key a call there
@@ -33,7 +33,7 @@ pub struct RelayAt {
     pub key: String,
 }
 
-/// One provider as it is kept: a server it calls itself, or another runner,
+/// One provider as it is kept: a server it calls itself, or another worker,
 /// reached through the hub. Its key is named by the variable that holds it,
 /// never written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,11 +70,11 @@ pub enum ProviderSetting {
         timeout_seconds: u64,
         max_concurrent: u32,
     },
-    /// Another runner, whose shared models are reached through the hub.
-    #[serde(rename = "runner")]
-    Runner {
-        /// The runner, as the hub knows it: `<owner>/<name>`.
-        runner: String,
+    /// Another worker, whose shared models are reached through the hub.
+    #[serde(rename = "worker")]
+    Worker {
+        /// The worker, as the hub knows it: `<owner>/<name>`.
+        worker: String,
     },
 }
 
@@ -85,7 +85,7 @@ impl ProviderSetting {
             ProviderSetting::OpenAiCompatible { .. } => OPENAI_COMPATIBLE_API,
             ProviderSetting::Anthropic { .. } => ANTHROPIC_API,
             ProviderSetting::Decision { .. } => DECISION_API,
-            ProviderSetting::Runner { .. } => RUNNER_PROVIDER,
+            ProviderSetting::Worker { .. } => WORKER_PROVIDER,
         }
     }
 
@@ -95,16 +95,16 @@ impl ProviderSetting {
             ProviderSetting::OpenAiCompatible { api_key_env, .. }
             | ProviderSetting::Anthropic { api_key_env, .. }
             | ProviderSetting::Decision { api_key_env, .. } => api_key_env.as_deref(),
-            ProviderSetting::Runner { .. } => None,
+            ProviderSetting::Worker { .. } => None,
         }
     }
 
-    /// Whether it serves the OpenAI API: a server of that type, or a runner,
-    /// as a runner shares no other.
+    /// Whether it serves the OpenAI API: a server of that type, or a worker,
+    /// as a worker shares no other.
     pub fn is_openai(&self) -> bool {
         matches!(
             self,
-            ProviderSetting::OpenAiCompatible { .. } | ProviderSetting::Runner { .. }
+            ProviderSetting::OpenAiCompatible { .. } | ProviderSetting::Worker { .. }
         )
     }
 }
@@ -151,7 +151,7 @@ pub enum ModelKind {
         /// Whether it makes tool calls; None: its provider did not say.
         tools: Option<bool>,
         /// The most tokens of answer asked of it when it answers a task alone,
-        /// as a person set it: required of a runner's LLM, which may answer
+        /// as a person set it: required of a worker's LLM, which may answer
         /// alone, and taken by no LLM of the hub's pool, whose uses keep their
         /// own. None: nobody set it, as for a model a provider lists.
         max_answer_tokens: Option<u32>,
@@ -213,8 +213,8 @@ pub struct PoolModel {
     pub kind: ModelKind,
     /// The provider served it when it was added, and does not list it now.
     pub missing: bool,
-    /// Offered through the hub, to the hub and its owner's other runners: a
-    /// runner's alone.
+    /// Offered through the hub, to the hub and its owner's other workers: a
+    /// worker's alone.
     pub shared: bool,
     /// What a person wrote an LLM is good and bad at, such as "strong at Rust,
     /// slow": what the hub chooses a model for a task by, beside its tier. None
@@ -293,20 +293,20 @@ pub fn split_name(name: &str) -> Option<(&str, &str)> {
         .filter(|(provider, id)| !provider.is_empty() && !id.is_empty())
 }
 
-/// The ANN pool of a hub or a runner, resolved.
+/// The ANN pool of a hub or a worker, resolved.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnnPool {
     /// The providers it calls itself, by name, with their keys.
     pub direct: BTreeMap<String, LlmBackend>,
     /// The most calls at once to each of `direct`.
     pub max_concurrent: BTreeMap<String, u32>,
-    /// The providers that are other runners, by name: each runner as
+    /// The providers that are other workers, by name: each worker as
     /// `<owner>/<name>`.
     pub relayed: BTreeMap<String, String>,
     pub models: Vec<PoolModel>,
 }
 
-/// One provider a runner shares, as it offers it through the hub.
+/// One provider a worker shares, as it offers it through the hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shared<'a> {
     pub provider: &'a LlmBackend,
@@ -316,7 +316,7 @@ pub struct Shared<'a> {
 
 impl AnnPool {
     /// Every provider it may call, by name: its own, and, when it serves them
-    /// at `relay`, the runners it reaches through the hub.
+    /// at `relay`, the workers it reaches through the hub.
     pub fn backends(&self, relay: Option<&RelayAt>) -> BTreeMap<String, LlmBackend> {
         let mut all = self.direct.clone();
         if let Some(at) = relay {
@@ -364,22 +364,22 @@ impl AnnPool {
             .collect()
     }
 
-    /// Each runner it reaches through the hub, by the provider's name: what a
+    /// Each worker it reaches through the hub, by the provider's name: what a
     /// loopback endpoint serves.
     pub fn routes(&self) -> BTreeMap<String, String> {
         self.relayed.clone()
     }
 }
 
-/// Is `id` a runner as a hub knows it, `<owner>/<name>`?
-pub fn valid_runner_id(id: &str) -> bool {
+/// Is `id` a worker as a hub knows it, `<owner>/<name>`?
+pub fn valid_worker_id(id: &str) -> bool {
     id.split_once('/').is_some_and(|(owner, name)| {
-        !owner.is_empty() && !owner.contains(char::is_whitespace) && crate::runner::valid_name(name)
+        !owner.is_empty() && !owner.contains(char::is_whitespace) && crate::worker::valid_name(name)
     })
 }
 
 /// The pool of `kept`, checked, with the keys of its providers from `env`. Only
-/// a runner's models are shared, when `may_share`.
+/// a worker's models are shared, when `may_share`.
 pub(crate) fn pool(
     kept: &AnnPoolSetting,
     may_share: bool,
@@ -389,21 +389,21 @@ pub(crate) fn pool(
     let mut out = AnnPool::default();
     for (name, s) in &kept.providers {
         let at = format!("ann_pool.providers.{name}");
-        if !crate::runner::valid_name(name) {
+        if !crate::worker::valid_name(name) {
             problems.push(format!(
                 "ann_pool.providers: the name '{name}' must be letters, digits, '-', '_' or '.'"
             ));
             continue;
         }
         match s {
-            ProviderSetting::Runner { runner } => {
-                let runner = runner.trim().to_string();
-                if !valid_runner_id(&runner) {
+            ProviderSetting::Worker { worker } => {
+                let worker = worker.trim().to_string();
+                if !valid_worker_id(&worker) {
                     problems.push(format!(
-                        "{at}.runner: '{runner}' must be a runner as the hub knows it, <owner>/<name>, such as ana/gpu-box"
+                        "{at}.worker: '{worker}' must be a worker as the hub knows it, <owner>/<name>, such as ana/gpu-box"
                     ));
                 }
-                out.relayed.insert(name.clone(), runner);
+                out.relayed.insert(name.clone(), worker);
             }
             ProviderSetting::OpenAiCompatible { max_concurrent, .. }
             | ProviderSetting::Anthropic { max_concurrent, .. }
@@ -480,7 +480,7 @@ pub(crate) fn pool(
                 problems.push(format!("{at}: a hub shares no model"));
             } else if !matches!(provider, ProviderSetting::OpenAiCompatible { .. }) {
                 problems.push(format!(
-                    "{at}: is shared, and only a model of an {OPENAI_COMPATIBLE_API} provider of the runner's own may be"
+                    "{at}: is shared, and only a model of an {OPENAI_COMPATIBLE_API} provider of the worker's own may be"
                 ));
             }
         }
@@ -563,7 +563,7 @@ pub(crate) fn check_model(
     }
 }
 /// A provider the process calls itself, checked, with its key from `env`: a
-/// URL, a timeout and an optional key. Not another runner.
+/// URL, a timeout and an optional key. Not another worker.
 pub(crate) fn resolve_provider(
     at: &str,
     name: &str,
@@ -595,9 +595,9 @@ pub(crate) fn resolve_provider(
             timeout_seconds,
             ..
         } => (DECISION_API, base_url, api_key_env, *timeout_seconds),
-        ProviderSetting::Runner { .. } => {
+        ProviderSetting::Worker { .. } => {
             return Err(vec![format!(
-                "{at}: is another runner, reached through the hub"
+                "{at}: is another worker, reached through the hub"
             )]);
         }
     };

@@ -1,5 +1,5 @@
 //! Bytes as text, for what the link carries that is not text: a model
-//! server's answer, in the chunks a runner sends back (`model_reply`).
+//! server's answer, in the chunks a worker sends back (`model_reply`).
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

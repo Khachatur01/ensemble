@@ -1,11 +1,11 @@
 [package]
-name = "ensemble-runner"
+name = "ensemble-worker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Ensemble's runner and its executable, ensemble-runner: a worker that gives a computer's power to the people of a hub, by running its tasks on its harnesses and ANN pool, and serving the models it shares."
+description = "Ensemble's worker and its executable, ensemble-worker: what gives a computer's power to the people of a hub, by running its tasks on its harnesses and ANN pool, and serving the models it shares."
 
 [dependencies]
 ensemble-agents.workspace = true

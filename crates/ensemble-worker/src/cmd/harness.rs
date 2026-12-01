@@ -1,10 +1,10 @@
-//! `ensemble-runner harness …`: the runner's harnesses, the programs that
-//! drive an LLM to work in a repository, as operations. A runner has only the
+//! `ensemble-worker harness …`: the worker's harnesses, the programs that
+//! drive an LLM to work in a repository, as operations. A worker has only the
 //! harnesses a person added, at most one of each kind; a CLI is found on PATH
 //! or missing, and Claude Code and Codex drive only the models of their own
 //! vendor's a person added to them.
 
-use super::runner::{RunnerContext, changing, edit};
+use super::worker::{WorkerContext, changing, edit};
 use crate::setup;
 use ensemble_config::{
     BuiltinHarness, CliHarness, Harness, HarnessChange, HarnessKind, HarnessModel, Tier,
@@ -124,8 +124,8 @@ struct OneModel {
 #[derive(Deserialize, Serialize)]
 struct Nothing {}
 
-/// The operations on the runner's harnesses.
-pub fn operations() -> Vec<Operation<RunnerContext>> {
+/// The operations on the worker's harnesses.
+pub fn operations() -> Vec<Operation<WorkerContext>> {
     let spec = |name, summary, input| Spec {
         name,
         summary,
@@ -139,7 +139,7 @@ pub fn operations() -> Vec<Operation<RunnerContext>> {
                 "List the harnesses added: each found or missing, logged in where its CLI says, how long and how many steps a run may take, how many run at once, and what it drives; and the CLIs installed that are not added.",
                 &[],
             ),
-            |c: &RunnerContext, _: &Caller, _: Nothing| list(c),
+            |c: &WorkerContext, _: &Caller, _: Nothing| list(c),
         ),
         changing(
             spec(
@@ -210,8 +210,8 @@ fn kind_of(name: &str) -> Result<HarnessKind, Error> {
     })
 }
 
-/// The harness of `kind` added to the runner, or why there is none.
-fn added(c: &RunnerContext, kind: HarnessKind) -> Result<Harness, Error> {
+/// The harness of `kind` added to the worker, or why there is none.
+fn added(c: &WorkerContext, kind: HarnessKind) -> Result<Harness, Error> {
     c.settings.read()?.harnesses.get(kind).ok_or_else(|| {
         Error::not_found(format!("{} is not added", kind.as_str()))
             .on("harness")
@@ -286,13 +286,13 @@ fn line(h: &Harness) -> String {
     )
 }
 
-fn list(c: &RunnerContext) -> Result<Value, Error> {
+fn list(c: &WorkerContext) -> Result<Value, Error> {
     let settings = c.settings.read()?;
     let all = settings.harnesses.each();
     let not_added = setup::not_added(&settings.harnesses);
     let mut said: Vec<String> = all.iter().map(line).collect();
     if all.is_empty() {
-        said.push("no harness yet; `ensemble-runner harness add <harness>` adds one".into());
+        said.push("no harness yet; `ensemble-worker harness add <harness>` adds one".into());
     }
     if !not_added.is_empty() {
         said.push(format!(
@@ -347,7 +347,7 @@ fn check_limits(kind: HarnessKind, input: &Limits) -> Result<Option<String>, Err
 }
 
 fn add(
-    c: &RunnerContext,
+    c: &WorkerContext,
     input: Limits,
     change: ensemble_config::kept::Change,
 ) -> Result<Value, Error> {
@@ -425,7 +425,7 @@ fn add(
 }
 
 fn remove(
-    c: &RunnerContext,
+    c: &WorkerContext,
     name: &str,
     change: ensemble_config::kept::Change,
 ) -> Result<Value, Error> {
@@ -446,7 +446,7 @@ fn remove(
 }
 
 fn set(
-    c: &RunnerContext,
+    c: &WorkerContext,
     input: Limits,
     change: ensemble_config::kept::Change,
 ) -> Result<Value, Error> {
@@ -483,7 +483,7 @@ fn set(
 }
 
 /// The harness `name` that drives models of its own vendor's, added.
-fn own(c: &RunnerContext, name: &str) -> Result<HarnessKind, Error> {
+fn own(c: &WorkerContext, name: &str) -> Result<HarnessKind, Error> {
     let kind = kind_of(name)?;
     if !kind.has_own_models() {
         return Err(Error::invalid(format!(
@@ -496,7 +496,7 @@ fn own(c: &RunnerContext, name: &str) -> Result<HarnessKind, Error> {
 }
 
 fn add_model(
-    c: &RunnerContext,
+    c: &WorkerContext,
     input: AddModel,
     change: ensemble_config::kept::Change,
 ) -> Result<Value, Error> {
@@ -555,7 +555,7 @@ fn written(given: Option<&str>) -> Option<String> {
 }
 
 fn set_model(
-    c: &RunnerContext,
+    c: &WorkerContext,
     input: AddModel,
     change: ensemble_config::kept::Change,
 ) -> Result<Value, Error> {
@@ -602,7 +602,7 @@ fn model_said(m: &HarnessModel) -> String {
 }
 
 fn remove_model(
-    c: &RunnerContext,
+    c: &WorkerContext,
     input: OneModel,
     change: ensemble_config::kept::Change,
 ) -> Result<Value, Error> {
@@ -620,7 +620,7 @@ fn remove_model(
     })
 }
 
-fn refresh(c: &RunnerContext, change: ensemble_config::kept::Change) -> Result<Value, Error> {
+fn refresh(c: &WorkerContext, change: ensemble_config::kept::Change) -> Result<Value, Error> {
     let mut harnesses = c.settings.read()?.harnesses;
     let mut said = setup::look_for(&mut harnesses);
     let not_added = setup::not_added(&harnesses);
@@ -646,9 +646,9 @@ fn refresh(c: &RunnerContext, change: ensemble_config::kept::Change) -> Result<V
     })
 }
 
-/// Look for the CLIs of the harnesses added as the runner starts, as this
+/// Look for the CLIs of the harnesses added as the worker starts, as this
 /// computer, before it reads its settings: one gone missing runs no task.
-pub fn refresh_at_start(c: &RunnerContext) -> Result<String, Error> {
+pub fn refresh_at_start(c: &WorkerContext) -> Result<String, Error> {
     let out = refresh(
         c,
         ensemble_config::kept::Change::by_this_computer("harness.refresh"),

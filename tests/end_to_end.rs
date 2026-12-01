@@ -1,12 +1,12 @@
 //! End-to-end tests: the real executables, `ensemble-hub` and
-//! `ensemble-runner`, their settings in their databases, and a stand-in for
+//! `ensemble-worker`, their settings in their databases, and a stand-in for
 //! the OpenCode CLI.
 //!
 //! The unit suites cover the request path with fakes injected. These cover what
 //! fakes cannot: that each executable parses its arguments, finds its
 //! settings, starts a harness's CLI with the right command line and
 //! environment, runs a
-//! hub and a runner that work through tasks together, and asks a real socket
+//! hub and a worker that work through tasks together, and asks a real socket
 //! which models it serves.
 //!
 //! No test here needs the network, a model server or an agent CLI.
@@ -17,18 +17,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 const HUB: &str = env!("CARGO_BIN_EXE_ensemble-hub");
-const RUNNER: &str = env!("CARGO_BIN_EXE_ensemble-runner");
+const WORKER: &str = env!("CARGO_BIN_EXE_ensemble-worker");
 
 /// Port 1 is reserved and nothing listens there.
 const NOWHERE: &str = "http://127.0.0.1:1/v1";
-/// What has a runner look at its workspace and its hub every so many seconds.
-const RESCAN_VARIABLE: &str = "ENSEMBLE_RUNNER_RESCAN_SECONDS";
-/// Who a runner's commits are by.
+/// What has a worker look at its workspace and its hub every so many seconds.
+const RESCAN_VARIABLE: &str = "ENSEMBLE_WORKER_RESCAN_SECONDS";
+/// Who a worker's commits are by.
 const GIT_IDENTITY: [(&str, &str); 4] = [
-    ("GIT_AUTHOR_NAME", "Runner"),
-    ("GIT_AUTHOR_EMAIL", "runner@example.com"),
-    ("GIT_COMMITTER_NAME", "Runner"),
-    ("GIT_COMMITTER_EMAIL", "runner@example.com"),
+    ("GIT_AUTHOR_NAME", "Worker"),
+    ("GIT_AUTHOR_EMAIL", "worker@example.com"),
+    ("GIT_COMMITTER_NAME", "Worker"),
+    ("GIT_COMMITTER_EMAIL", "worker@example.com"),
 ];
 
 /// A scratch project that cleans itself up.
@@ -54,64 +54,64 @@ impl Scratch {
     /// the scratch's own XDG state directory.
     fn state(&self) -> PathBuf {
         ensemble_core::state::dir_in(
-            &self.0.with_extension("xdg-state").join("ensemble/runner"),
+            &self.0.with_extension("xdg-state").join("ensemble/worker"),
             &self.0,
         )
         .unwrap()
     }
 
-    /// This scratch computer's runner: `desk`, working in
+    /// This scratch computer's worker: `desk`, working in
     /// [`Scratch::workspace`], with no provider, when it has none yet. Its
     /// folder, where its database is.
-    fn runner(&self) -> PathBuf {
-        if runner_settings(&self.runner_dir()).is_none() {
-            self.runner_with(pool(json!({}), &[]));
+    fn worker(&self) -> PathBuf {
+        if worker_settings(&self.worker_dir()).is_none() {
+            self.worker_with(pool(json!({}), &[]));
         }
-        self.runner_dir()
+        self.worker_dir()
     }
 
-    /// The runner `desk`, working in [`Scratch::workspace`], with `pool` as
+    /// The worker `desk`, working in [`Scratch::workspace`], with `pool` as
     /// its ANN pool, its hub and harnesses as they were.
-    fn runner_with(&self, pool: Value) -> PathBuf {
-        let dir = self.runner_dir();
-        let mut runner = runner_doc("desk", pool);
-        runner["workspace"] = json!(self.workspace());
+    fn worker_with(&self, pool: Value) -> PathBuf {
+        let dir = self.worker_dir();
+        let mut worker = worker_doc("desk", pool);
+        worker["workspace"] = json!(self.workspace());
         // The hub it names, if it names one, and its harnesses, it keeps.
-        if let Some(before) = runner_settings(&dir) {
-            runner["hub"] = before["hub"].clone();
-            runner["harnesses"] = before["harnesses"].clone();
+        if let Some(before) = worker_settings(&dir) {
+            worker["hub"] = before["hub"].clone();
+            worker["harnesses"] = before["harnesses"].clone();
         }
-        write_runner(&dir, runner);
+        write_worker(&dir, worker);
         dir
     }
 
-    /// The runner with its OpenCode harness added, run as `command`, two
+    /// The worker with its OpenCode harness added, run as `command`, two
     /// runs at once; its other harnesses and its pool as they were.
     fn on_opencode(&self, command: &str) -> PathBuf {
-        let dir = self.runner();
-        let mut runner = read_runner(&dir);
-        runner["harnesses"]["opencode"] = json!({
+        let dir = self.worker();
+        let mut worker = read_worker(&dir);
+        worker["harnesses"]["opencode"] = json!({
             "missing": false, "command": command,
             "max_seconds": 1800, "max_steps": 30, "max_concurrent": 2, "models": [],
         });
-        write_runner(&dir, runner);
+        write_worker(&dir, worker);
         dir
     }
 
-    /// The runner `desk` with `openai-local` at `url` and two of its LLMs
+    /// The worker `desk` with `openai-local` at `url` and two of its LLMs
     /// added, its harnesses as they were.
     fn local_provider(&self, url: &str) -> PathBuf {
-        self.runner_with(local_provider(url))
+        self.worker_with(local_provider(url))
     }
 
-    /// The scratch computer's runner's workspace: a folder of git
+    /// The scratch computer's worker's workspace: a folder of git
     /// repositories, each a project.
     fn workspace(&self) -> PathBuf {
         self.0.with_extension("workspace")
     }
 
     /// A git repository `name` in the workspace, with one commit: a project
-    /// the runner works on.
+    /// the worker works on.
     fn repo(&self, name: &str) -> PathBuf {
         let dir = self.workspace().join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -122,22 +122,22 @@ impl Scratch {
     /// Where the tasks and runs of the workspace's repository `name` go.
     fn state_of(&self, name: &str) -> PathBuf {
         ensemble_core::state::dir_in(
-            &self.0.with_extension("xdg-state").join("ensemble/runner"),
+            &self.0.with_extension("xdg-state").join("ensemble/worker"),
             &self.workspace().join(name),
         )
         .unwrap()
     }
 
-    /// This scratch computer's runner folder, `~/.local/state/ensemble/runner/`.
-    fn runner_dir(&self) -> PathBuf {
-        self.0.with_extension("xdg-state").join("ensemble/runner")
+    /// This scratch computer's worker folder, `~/.local/state/ensemble/worker/`.
+    fn worker_dir(&self) -> PathBuf {
+        self.0.with_extension("xdg-state").join("ensemble/worker")
     }
 
-    /// A path in the project; `@runner/<file>` is one in the runner's folder, and `@state/<path>` one
+    /// A path in the project; `@worker/<file>` is one in the worker's folder, and `@state/<path>` one
     /// in the project's state directory.
     fn place(&self, name: &str) -> PathBuf {
-        if let Some(rest) = name.strip_prefix("@runner/") {
-            self.runner_dir().join(rest)
+        if let Some(rest) = name.strip_prefix("@worker/") {
+            self.worker_dir().join(rest)
         } else if let Some(rest) = name.strip_prefix("@state/") {
             self.state().join(rest)
         } else {
@@ -194,9 +194,9 @@ impl Drop for Scratch {
     }
 }
 
-/// A runner's settings: `name`, with `pool` as its ANN pool; its workspace
+/// A worker's settings: `name`, with `pool` as its ANN pool; its workspace
 /// and its hub are filled in where it runs.
-fn runner_doc(name: &str, pool: Value) -> Value {
+fn worker_doc(name: &str, pool: Value) -> Value {
     json!({
         "name": name,
         "workspace": null,
@@ -206,12 +206,12 @@ fn runner_doc(name: &str, pool: Value) -> Value {
     })
 }
 
-/// A runner's harnesses as a new one starts with them: none.
+/// A worker's harnesses as a new one starts with them: none.
 fn harnesses() -> Value {
     json!({ "claude_code": null, "codex": null, "opencode": null, "builtin": null })
 }
 
-/// A runner's ANN pool of `providers`, by name, with the models `added`, each
+/// A worker's ANN pool of `providers`, by name, with the models `added`, each
 /// an LLM as `<provider>:<id>` answering in 4096 tokens at most when alone,
 /// sharing none.
 fn pool(providers: Value, added: &[&str]) -> Value {
@@ -257,27 +257,27 @@ fn openai(url: &str, timeout: u64) -> Value {
     json!({ "type": "openai-compatible-api", "base_url": url, "api_key_env": null, "timeout_seconds": timeout, "max_concurrent": 1 })
 }
 
-/// The settings of the runner in `dir`, as its database keeps them, if it
+/// The settings of the worker in `dir`, as its database keeps them, if it
 /// has any.
-fn runner_settings(dir: &Path) -> Option<Value> {
+fn worker_settings(dir: &Path) -> Option<Value> {
     use ensemble_config::kept::Keep;
-    ensemble_runner::kept::settings(&ensemble_core::state::RunnerDir::new(dir))
+    ensemble_worker::kept::settings(&ensemble_core::state::WorkerDir::new(dir))
         .read()
         .unwrap()
         .map(|s| serde_json::to_value(s).unwrap())
 }
 
-/// The settings of the runner in `dir`.
-fn read_runner(dir: &Path) -> Value {
-    runner_settings(dir).expect("the runner has its settings")
+/// The settings of the worker in `dir`.
+fn read_worker(dir: &Path) -> Value {
+    worker_settings(dir).expect("the worker has its settings")
 }
 
-/// Keep `settings` as those of the runner in `dir`, as nothing but a test
-/// does, which a running runner does not hear of.
-fn write_runner(dir: &Path, settings: Value) {
+/// Keep `settings` as those of the worker in `dir`, as nothing but a test
+/// does, which a running worker does not hear of.
+fn write_worker(dir: &Path, settings: Value) {
     use ensemble_config::kept::{Change, Keep};
-    let settings: ensemble_config::RunnerSettings = serde_json::from_value(settings).unwrap();
-    ensemble_runner::kept::settings(&ensemble_core::state::RunnerDir::new(dir))
+    let settings: ensemble_config::WorkerSettings = serde_json::from_value(settings).unwrap();
+    ensemble_worker::kept::settings(&ensemble_core::state::WorkerDir::new(dir))
         .write(&settings, &Change::by_this_computer("test"))
         .unwrap();
 }
@@ -310,12 +310,12 @@ fn command(scratch: &Scratch, program: &str) -> Command {
     c
 }
 
-/// The runner with only the scratch's directories set, and none of the test
+/// The worker with only the scratch's directories set, and none of the test
 /// variables: as it starts as a service, with a git identity to commit a
 /// task's work as, but looking at its workspace and its hub every second, not
 /// every half minute.
 fn bare_command(scratch: &Scratch) -> Command {
-    let mut c = Command::new(RUNNER);
+    let mut c = Command::new(WORKER);
     c.current_dir(scratch.path())
         .env(RESCAN_VARIABLE, "1")
         .envs(GIT_IDENTITY)
@@ -326,19 +326,19 @@ fn bare_command(scratch: &Scratch) -> Command {
     c
 }
 
-fn runner_command(scratch: &Scratch) -> Command {
-    command(scratch, RUNNER)
+fn worker_command(scratch: &Scratch) -> Command {
+    command(scratch, WORKER)
 }
 
 fn hub_command(scratch: &Scratch) -> Command {
     command(scratch, HUB)
 }
 
-fn ensemble_runner(scratch: &Scratch, args: &[&str]) -> std::process::Output {
-    runner_command(scratch)
+fn ensemble_worker(scratch: &Scratch, args: &[&str]) -> std::process::Output {
+    worker_command(scratch)
         .args(args)
         .output()
-        .expect("run ensemble-runner")
+        .expect("run ensemble-worker")
 }
 
 fn ensemble_hub(scratch: &Scratch, args: &[&str]) -> std::process::Output {
@@ -398,20 +398,20 @@ fn models_stub(body: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn an_api_key_written_into_the_runners_settings_is_refused() {
+fn an_api_key_written_into_the_workers_settings_is_refused() {
     let s = Scratch::new("inline-key");
-    let dir = s.runner();
-    let mut settings = read_runner(&dir);
+    let dir = s.worker();
+    let mut settings = read_worker(&dir);
     settings["ann_pool"]["providers"]["x"] = openai("http://127.0.0.1:1/v1", 5);
     settings["ann_pool"]["providers"]["x"]["api_key"] = json!("sk-should-never-be-here");
-    let out = ensemble_runner(&s, &["settings", "import", &settings.to_string()]);
+    let out = ensemble_worker(&s, &["settings", "import", &settings.to_string()]);
     assert!(
         !out.status.success(),
-        "secrets in the runner's settings must not load"
+        "secrets in the worker's settings must not load"
     );
     assert!(stderr_of(&out).contains("api_key"), "{}", stderr_of(&out));
     assert!(
-        read_runner(&dir)["ann_pool"]["providers"]
+        read_worker(&dir)["ann_pool"]["providers"]
             .get("x")
             .is_none()
     );
@@ -422,7 +422,7 @@ fn an_api_key_written_into_the_runners_settings_is_refused() {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// The runner
+// The worker
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
@@ -451,9 +451,9 @@ fn stub_clis(scratch: &Scratch, names: &[&str]) -> PathBuf {
     bin
 }
 
-/// The runner, with only `bin` on its PATH, so no real CLI is ever started.
+/// The worker, with only `bin` on its PATH, so no real CLI is ever started.
 fn with_path(scratch: &Scratch, bin: &Path) -> Command {
-    let mut c = Command::new(RUNNER);
+    let mut c = Command::new(WORKER);
     c.current_dir(scratch.path())
         .env("PATH", bin)
         .env("XDG_STATE_HOME", scratch.0.with_extension("xdg-state"))
@@ -465,7 +465,7 @@ fn with_path(scratch: &Scratch, bin: &Path) -> Command {
 }
 
 #[test]
-fn setup_writes_the_runner_and_says_what_it_runs_tasks_on() {
+fn setup_writes_the_worker_and_says_what_it_runs_tasks_on() {
     let s = Scratch::new("setup");
     let bin = stub_clis(&s, &["claude", "opencode"]);
     let out = with_path(&s, &bin)
@@ -481,13 +481,13 @@ fn setup_writes_the_runner_and_says_what_it_runs_tasks_on() {
     assert!(
         said.contains("holds no git repository")
             && said.contains("it has no harness")
-            && said.contains("ensemble-runner harness add")
+            && said.contains("ensemble-worker harness add")
             && said.contains("Done.")
-            && said.contains("ensemble-runner serve"),
+            && said.contains("ensemble-worker serve"),
         "{said}"
     );
-    let runner = s.runner_dir();
-    let written = read_runner(&runner);
+    let worker = s.worker_dir();
+    let written = read_worker(&worker);
     assert_eq!(
         (&written["name"], &written["workspace"]),
         (&json!("desk"), &json!("~/code")),
@@ -498,7 +498,7 @@ fn setup_writes_the_runner_and_says_what_it_runs_tasks_on() {
         "nothing is registered with an agent CLI"
     );
 
-    // A second run keeps the runner that is there.
+    // A second run keeps the worker that is there.
     let again = with_path(&s, &bin)
         .args(["setup", "--yes"])
         .output()
@@ -508,11 +508,11 @@ fn setup_writes_the_runner_and_says_what_it_runs_tasks_on() {
         "{}",
         stdout_of(&again)
     );
-    assert_eq!(read_runner(&runner), written);
+    assert_eq!(read_worker(&worker), written);
 }
 
 #[test]
-fn setup_without_any_agent_cli_says_so_and_writes_the_runner() {
+fn setup_without_any_agent_cli_says_so_and_writes_the_worker() {
     let s = Scratch::new("setup-nothing");
     let bin = stub_clis(&s, &[]);
     let out = with_path(&s, &bin)
@@ -525,7 +525,7 @@ fn setup_without_any_agent_cli_says_so_and_writes_the_runner() {
         "{}",
         stdout_of(&out)
     );
-    let written = read_runner(&s.runner_dir());
+    let written = read_worker(&s.worker_dir());
     assert_eq!(written["workspace"], "~/ensemble", "{written}");
 }
 
@@ -534,7 +534,7 @@ fn doctor_says_what_is_wrong_and_how_to_fix_it() {
     let s = Scratch::new("doctor");
     s.local_provider(NOWHERE);
     s.on_opencode("/nonexistent/opencode");
-    let out = ensemble_runner(&s, &["doctor"]);
+    let out = ensemble_worker(&s, &["doctor"]);
     assert!(!out.status.success());
     let text = stdout_of(&out);
     assert!(
@@ -551,7 +551,7 @@ fn doctor_says_what_is_wrong_and_how_to_fix_it() {
     let url = models_stub(r#"{"data":[{"id":"qwen3-coder"},{"id":"small"}]}"#);
     s.local_provider(&url);
     s.on_opencode("true");
-    let out = ensemble_runner(&s, &["doctor"]);
+    let out = ensemble_worker(&s, &["doctor"]);
     let text = stdout_of(&out);
     assert!(out.status.success(), "{text}");
     assert!(!text.contains("problem"), "{text}");
@@ -562,7 +562,7 @@ fn doctor_says_what_is_wrong_and_how_to_fix_it() {
 }
 
 // ---------------------------------------------------------------------------
-// The runner's tasks
+// The worker's tasks
 // ---------------------------------------------------------------------------
 
 /// Wait up to `seconds` for `done` to be true.
@@ -612,7 +612,7 @@ fn mcp_tool(address: &str, token: &str, name: &str, arguments: serde_json::Value
 }
 
 #[test]
-fn the_runner_works_on_the_tasks_of_each_repository_in_its_workspace_and_stops_on_sigterm() {
+fn the_worker_works_on_the_tasks_of_each_repository_in_its_workspace_and_stops_on_sigterm() {
     let s = Scratch::new("serve");
     let cli = s.opencode("renamed it", "echo bar > a.txt");
     s.local_provider(NOWHERE);
@@ -622,7 +622,7 @@ fn the_runner_works_on_the_tasks_of_each_repository_in_its_workspace_and_stops_o
     // Not a repository, so not a project.
     std::fs::create_dir_all(s.workspace().join("notes")).unwrap();
     let (_hub, address, token) = with_hub(&s);
-    let mut runner = start_runner(&s);
+    let mut worker = start_worker(&s);
     // A client agent makes the task, on the hub alone.
     let said = mcp_tool(
         &address,
@@ -635,7 +635,7 @@ fn the_runner_works_on_the_tasks_of_each_repository_in_its_workspace_and_stops_o
     assert!(said.contains("0001-rename-foo"), "{said}");
     assert!(
         wait_for(30, || outcome_of(&s, "shop", "0001-rename-foo").is_some()),
-        "the runner did not run the task"
+        "the worker did not run the task"
     );
     let outcome = outcome_of(&s, "shop", "0001-rename-foo").unwrap();
     assert_eq!(
@@ -672,14 +672,14 @@ fn the_runner_works_on_the_tasks_of_each_repository_in_its_workspace_and_stops_o
             && f.contains("Its report:\nrenamed it")),
         "{shares:?}"
     );
-    let status = ensemble_runner(&s, &["status"]);
+    let status = ensemble_worker(&s, &["status"]);
     assert!(
         stdout_of(&status).contains("projects: shop") && stdout_of(&status).contains("running"),
         "{}",
         stdout_of(&status)
     );
 
-    // One runner per computer: a second one refuses.
+    // One worker per computer: a second one refuses.
     let second = bare_command(&s)
         .args(["serve"])
         .stdin(Stdio::null())
@@ -687,22 +687,22 @@ fn the_runner_works_on_the_tasks_of_each_repository_in_its_workspace_and_stops_o
         .unwrap();
     assert!(!second.status.success());
     assert!(
-        stderr_of(&second).contains("already runs the runner"),
+        stderr_of(&second).contains("already runs the worker"),
         "{}",
         stderr_of(&second)
     );
 
-    sigterm(&runner);
-    let status = runner.wait().unwrap();
-    assert!(status.success(), "the runner ends cleanly on SIGTERM");
+    sigterm(&worker);
+    let status = worker.wait().unwrap();
+    assert!(status.success(), "the worker ends cleanly on SIGTERM");
     assert!(
-        !s.state_of("shop").join("worker.lock").exists(),
+        !s.state_of("shop").join("ensemble.lock").exists(),
         "the repository's lock is released"
     );
 }
 
 #[test]
-fn a_task_stopped_in_the_middle_is_run_again_when_the_runner_starts_again() {
+fn a_task_stopped_in_the_middle_is_run_again_when_the_worker_starts_again() {
     let s = Scratch::new("serve-resume");
     // The first run is slow and is stopped; the marker says it had started, so
     // the run after it answers at once.
@@ -716,7 +716,7 @@ fn a_task_stopped_in_the_middle_is_run_again_when_the_runner_starts_again() {
     s.on_opencode(&cli);
     s.repo("shop");
     let _hub = with_hub(&s);
-    let mut first = start_runner(&s);
+    let mut first = start_worker(&s);
     add_task(&s, "shop", "Slow", "take your time");
     assert!(wait_for(30, || marker.exists()));
     assert_eq!(
@@ -736,11 +736,11 @@ fn a_task_stopped_in_the_middle_is_run_again_when_the_runner_starts_again() {
         "its work is in desk's repository"
     );
 
-    // The runner finds the repository again, and runs it again when it starts.
-    let _second = start_runner(&s);
+    // The worker finds the repository again, and runs it again when it starts.
+    let _second = start_worker(&s);
     assert!(
         wait_for(30, || outcome_of(&s, "shop", "0001-slow").is_some()),
-        "the runner did not run it again"
+        "the worker did not run it again"
     );
 }
 
@@ -755,7 +755,7 @@ fn every_run_leaves_a_record_that_stats_sums_up() {
     s.local_provider(NOWHERE);
     s.on_opencode(&cli);
     s.repo("shop");
-    let none = ensemble_runner(&s, &["stats"]);
+    let none = ensemble_worker(&s, &["stats"]);
     assert!(
         stdout_of(&none).contains("No runs recorded"),
         "{}",
@@ -763,18 +763,18 @@ fn every_run_leaves_a_record_that_stats_sums_up() {
     );
 
     let _hub = with_hub(&s);
-    let mut runner = start_runner(&s);
+    let mut worker = start_worker(&s);
     add_task(&s, "shop", "Look", "look");
     add_task(&s, "shop", "Look again", "look again");
     assert!(
         wait_for(30, || outcome_of(&s, "shop", "0001-look").is_some()
             && outcome_of(&s, "shop", "0002-look-again").is_some()),
-        "the runner did not run them"
+        "the worker did not run them"
     );
-    sigterm(&runner);
-    runner.wait().unwrap();
+    sigterm(&worker);
+    worker.wait().unwrap();
 
-    let table = ensemble_runner(&s, &["stats"]);
+    let table = ensemble_worker(&s, &["stats"]);
     let text = stdout_of(&table);
     let row = text
         .lines()
@@ -787,7 +787,7 @@ fn every_run_leaves_a_record_that_stats_sums_up() {
         "2 runs, no failure: {row}"
     );
 
-    let json = ensemble_runner(&s, &["stats", "--json", "--since", "1h"]);
+    let json = ensemble_worker(&s, &["stats", "--json", "--since", "1h"]);
     let parsed: serde_json::Value = serde_json::from_str(&stdout_of(&json)).unwrap();
     assert_eq!(
         (&parsed[0]["harness"], &parsed[0]["model"]),
@@ -795,7 +795,7 @@ fn every_run_leaves_a_record_that_stats_sums_up() {
     );
     assert_eq!(parsed[0]["runs"], 2);
 
-    let bad = ensemble_runner(&s, &["stats", "--since", "soon"]);
+    let bad = ensemble_worker(&s, &["stats", "--since", "soon"]);
     assert!(!bad.status.success());
     assert!(stderr_of(&bad).contains("duration"), "{}", stderr_of(&bad));
 }
@@ -1085,7 +1085,7 @@ fn write_hub(hub: &Path, settings: Value) -> Result<(), String> {
 }
 
 /// A decision model's API that chooses the first of every question's
-/// answers, sure of it: the first worker, as no test here has more than one
+/// answers, sure of it: the first assignment, as no test here has more than one
 /// fit. It runs until the tests end.
 fn decision_stub() -> String {
     ensemble_backends::testing::decision_server(|asked| {
@@ -1133,7 +1133,7 @@ fn hub_server_of(scratch: &Scratch) -> PathBuf {
     });
     s["task_picker"] = json!({
         "decision_models": [{ "provider": "decide", "model": "stub" }],
-        "worker_min_confidence": 0.5,
+        "assignment_min_confidence": 0.5,
         "questions": [],
     });
     s["distill"]["try"] = central.clone();
@@ -1150,24 +1150,24 @@ fn hub_server_of(scratch: &Scratch) -> PathBuf {
     hub
 }
 
-/// The scratch computer's runner, naming the hub at `url`.
-fn runner_names_hub(scratch: &Scratch, url: &str) {
+/// The scratch computer's worker, naming the hub at `url`.
+fn worker_names_hub(scratch: &Scratch, url: &str) {
     let config = scratch
         .0
         .with_extension("xdg-state")
-        .join("ensemble/runner");
-    let mut runner =
-        runner_settings(&config).unwrap_or_else(|| runner_doc("desk", local_provider(NOWHERE)));
-    runner["workspace"] = json!(scratch.workspace());
-    runner["hub"] = json!(url);
-    write_runner(&config, runner);
+        .join("ensemble/worker");
+    let mut worker =
+        worker_settings(&config).unwrap_or_else(|| worker_doc("desk", local_provider(NOWHERE)));
+    worker["workspace"] = json!(scratch.workspace());
+    worker["hub"] = json!(url);
+    write_worker(&config, worker);
 }
 
-/// The scratch computer's runner, naming the hub at `url` and signed in to
+/// The scratch computer's worker, naming the hub at `url` and signed in to
 /// it with `token`.
-fn runner_with_hub(scratch: &Scratch, url: &str, token: &str) {
-    runner_names_hub(scratch, url);
-    let out = runner_command(scratch)
+fn worker_with_hub(scratch: &Scratch, url: &str, token: &str) {
+    worker_names_hub(scratch, url);
+    let out = worker_command(scratch)
         .args(["login", url, "--token", token])
         .output()
         .unwrap();
@@ -1203,12 +1203,12 @@ fn hub_server(scratch: &Scratch) -> (PathBuf, String, String) {
 }
 
 /// The scratch computer with a hub of its own, running until dropped, which
-/// its runner names and is signed in to as ana: where its tasks are kept.
+/// its worker names and is signed in to as ana: where its tasks are kept.
 /// Its address, and ana's token.
 fn with_hub(scratch: &Scratch) -> (Served, String, String) {
     let (_hub, address, token) = hub_server(scratch);
     let served = serve_hub(scratch, &address);
-    runner_with_hub(scratch, &format!("ws://{address}"), &token);
+    worker_with_hub(scratch, &format!("ws://{address}"), &token);
     (served, address, token)
 }
 
@@ -1272,30 +1272,30 @@ impl Drop for Served {
     }
 }
 
-/// This scratch computer's runner, running until dropped.
-fn start_runner(s: &Scratch) -> Served {
-    s.runner();
-    let mut runner = bare_command(s)
+/// This scratch computer's worker, running until dropped.
+fn start_worker(s: &Scratch) -> Served {
+    s.worker();
+    let mut worker = bare_command(s)
         .args(["serve"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut said = BufReader::new(runner.stderr.take().unwrap());
+    let mut said = BufReader::new(worker.stderr.take().unwrap());
     let (mut line, mut all) = (String::new(), String::new());
     while !line.contains("' works in ") {
         line.clear();
         assert!(
             said.read_line(&mut line).unwrap() > 0,
-            "the runner stopped: {all}"
+            "the worker stopped: {all}"
         );
         all.push_str(&line);
     }
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut said, &mut std::io::sink());
     });
-    Served(runner)
+    Served(worker)
 }
 
 /// The scratch computer's hub, served on `address` until dropped.
@@ -1344,12 +1344,12 @@ fn a_hub_server_refuses_another_protocol_or_a_bad_token_and_stops_on_sigterm() {
     assert!(status.contains("426"), "no protocol named: {status}");
     let status = upgrade(
         "/link",
-        "Ensemble-Protocol: 15\r\nAuthorization: Bearer ens_wrong\r\n",
+        "Ensemble-Protocol: 16\r\nAuthorization: Bearer ens_wrong\r\n",
     );
     assert!(status.contains("401"), "{status}");
-    let status = upgrade("/", "Ensemble-Protocol: 15\r\n");
+    let status = upgrade("/", "Ensemble-Protocol: 16\r\n");
     assert!(status.contains("404"), "the link is at /link: {status}");
-    let status = upgrade("/link", "Ensemble-Protocol: 15\r\n");
+    let status = upgrade("/link", "Ensemble-Protocol: 16\r\n");
     assert!(
         status.contains("101"),
         "no token: signing in only: {status}"
@@ -1366,17 +1366,17 @@ fn a_hub_server_refuses_another_protocol_or_a_bad_token_and_stops_on_sigterm() {
 }
 
 #[test]
-fn a_runner_started_before_it_is_signed_in_waits_for_its_token() {
+fn a_worker_started_before_it_is_signed_in_waits_for_its_token() {
     let s = Scratch::new("hub-wait");
     s.local_provider(NOWHERE);
     s.on_opencode("opencode");
     let (_hub, address, token) = hub_server(&s);
     let _hub = serve_hub(&s, &address);
     let url = format!("ws://{address}");
-    runner_names_hub(&s, &url);
+    worker_names_hub(&s, &url);
     // As a service started at boot, before anyone signed it in.
-    let mut runner = Served(
-        runner_command(&s)
+    let mut worker = Served(
+        worker_command(&s)
             .args(["serve"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1384,7 +1384,7 @@ fn a_runner_started_before_it_is_signed_in_waits_for_its_token() {
             .spawn()
             .unwrap(),
     );
-    let mut err = BufReader::new(runner.stderr.take().unwrap());
+    let mut err = BufReader::new(worker.stderr.take().unwrap());
     let mut until = |said: &str| {
         let mut seen = String::new();
         loop {
@@ -1396,9 +1396,9 @@ fn a_runner_started_before_it_is_signed_in_waits_for_its_token() {
             }
         }
     };
-    until("waiting for `ensemble-runner login");
-    // Signing in runs as with no runner, and the runner goes on from it.
-    let out = runner_command(&s)
+    until("waiting for `ensemble-worker login");
+    // Signing in runs as with no worker, and the worker goes on from it.
+    let out = worker_command(&s)
         .args(["login", &url, "--token", &token])
         .output()
         .unwrap();
@@ -1407,16 +1407,16 @@ fn a_runner_started_before_it_is_signed_in_waits_for_its_token() {
 }
 
 #[test]
-fn a_runner_signs_in_to_a_hub_server_and_takes_a_new_token_as_it_runs() {
+fn a_worker_signs_in_to_a_hub_server_and_takes_a_new_token_as_it_runs() {
     let s = Scratch::new("hub-remote");
     s.local_provider(NOWHERE);
     s.on_opencode("opencode");
     let (_hub, address, token) = hub_server(&s);
     let mut child = serve_hub(&s, &address);
     let url = format!("ws://{address}");
-    runner_names_hub(&s, &url);
+    worker_names_hub(&s, &url);
 
-    let out = runner_command(&s)
+    let out = worker_command(&s)
         .args(["login", &url, "--token", "ens_wrong"])
         .output()
         .unwrap();
@@ -1426,13 +1426,13 @@ fn a_runner_signs_in_to_a_hub_server_and_takes_a_new_token_as_it_runs() {
         "{}",
         stderr_of(&out)
     );
-    let status = stdout_of(&ensemble_runner(&s, &["status"]));
+    let status = stdout_of(&ensemble_worker(&s, &["status"]));
     assert!(
-        status.contains("not signed in: `ensemble-runner login"),
+        status.contains("not signed in: `ensemble-worker login"),
         "nothing was saved: {status}"
     );
 
-    let out = runner_command(&s)
+    let out = worker_command(&s)
         .args(["login", &url, "--token", &token])
         .output()
         .unwrap();
@@ -1451,46 +1451,46 @@ fn a_runner_signs_in_to_a_hub_server_and_takes_a_new_token_as_it_runs() {
     assert!(added.status.success(), "{}", stderr_of(&added));
     let kim = stdout_of(&added).trim().to_string();
     let other = Scratch::new("hub-remote-kim");
-    let out = runner_command(&other)
+    let out = worker_command(&other)
         .args(["login", &url, "--token", &kim])
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(stdout_of(&out).contains("as kim"), "{}", stdout_of(&out));
     // Kept in its database, sealed.
-    let tokens = ensemble_runner::kept::Tokens::load_from(&ensemble_core::state::RunnerDir::new(
-        other.runner_dir(),
+    let tokens = ensemble_worker::kept::Tokens::load_from(&ensemble_core::state::WorkerDir::new(
+        other.worker_dir(),
     ))
     .unwrap();
     assert_eq!(tokens.get(&url), Some(kim.as_str()));
 
-    // Signed in again, as kim: the running runner uses the new token at once.
-    let _runner = start_runner(&s);
-    let out = runner_command(&s)
+    // Signed in again, as kim: the running worker uses the new token at once.
+    let _worker = start_worker(&s);
+    let out = worker_command(&s)
         .args(["login", &url, "--token", &kim])
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
-        stdout_of(&out).contains("The running runner: signed in to"),
+        stdout_of(&out).contains("The running worker: signed in to"),
         "{}",
         stdout_of(&out)
     );
     // Status asks the hub whether the token works.
-    let status = stdout_of(&ensemble_runner(&s, &["status"]));
+    let status = stdout_of(&ensemble_worker(&s, &["status"]));
     assert!(
         status.contains(&format!("hub: {url}, signed in as kim (member:")),
         "{status}"
     );
     let out = ensemble_hub(&s, &["user", "revoke", "kim"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
-    let status = stdout_of(&ensemble_runner(&s, &["status"]));
+    let status = stdout_of(&ensemble_worker(&s, &["status"]));
     assert!(
         status.contains("the hub cannot be used") && status.contains("did not accept the token"),
         "{status}"
     );
 
-    let out = runner_command(&s).args(["logout", &url]).output().unwrap();
+    let out = worker_command(&s).args(["logout", &url]).output().unwrap();
     assert!(stdout_of(&out).contains("signed out"));
     let _ = child.kill();
     let _ = child.wait();
@@ -1516,7 +1516,7 @@ fn post_json(address: &str, path: &str, body: serde_json::Value) -> (u16, serde_
 }
 
 #[test]
-fn someone_signs_up_is_let_in_and_logs_in_from_a_runner_with_a_password() {
+fn someone_signs_up_is_let_in_and_logs_in_from_a_worker_with_a_password() {
     let s = Scratch::new("hub-register");
     s.local_provider(NOWHERE);
     s.on_opencode("opencode");
@@ -1531,7 +1531,7 @@ fn someone_signs_up_is_let_in_and_logs_in_from_a_runner_with_a_password() {
     assert_eq!(status, 201, "{body}");
     let url = format!("ws://{address}");
     let login = |user: &str| {
-        let mut child = runner_command(&s)
+        let mut child = worker_command(&s)
             .args(["login", &url, "--user", user])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1573,41 +1573,41 @@ fn someone_signs_up_is_let_in_and_logs_in_from_a_runner_with_a_password() {
 }
 
 #[test]
-fn a_runner_joins_a_hub_with_a_code_an_admin_made_and_spends_it() {
+fn a_worker_joins_a_hub_with_a_code_an_admin_made_and_spends_it() {
     let s = Scratch::new("hub-join");
     let (_hub, address, _) = hub_server(&s);
     let _child = serve_hub(&s, &address);
-    s.runner();
+    s.worker();
     let url = format!("ws://{address}");
     let out = ensemble_hub(&s, &["user", "join-code", "ana"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     let code = stdout_of(&out).trim().to_string();
     assert!(
-        stderr_of(&out).contains(&format!("ensemble-runner join {url} {code}"))
+        stderr_of(&out).contains(&format!("ensemble-worker join {url} {code}"))
             && stderr_of(&out).contains("24 hours"),
         "{}",
         stderr_of(&out)
     );
 
-    let out = ensemble_runner(&s, &["join", &url, &code]);
+    let out = ensemble_worker(&s, &["join", &url, &code]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
         stdout_of(&out).contains("as ana (member")
-            && stdout_of(&out).contains("The runner names this hub now"),
+            && stdout_of(&out).contains("The worker names this hub now"),
         "{}",
         stdout_of(&out)
     );
-    let status = stdout_of(&ensemble_runner(&s, &["status"]));
+    let status = stdout_of(&ensemble_worker(&s, &["status"]));
     assert!(
         status.contains(&format!("hub: {url}, signed in as ana")),
         "{status}"
     );
-    // The token is the runner's, named after it.
+    // The token is the worker's, named after it.
     let out = ensemble_hub(&s, &["user", "show", "ana"]);
     assert!(stdout_of(&out).contains("tokens: 2"), "{}", stdout_of(&out));
 
     let other = Scratch::new("hub-join-again");
-    let out = runner_command(&other)
+    let out = worker_command(&other)
         .args(["join", &url, &code])
         .output()
         .unwrap();
@@ -1620,11 +1620,11 @@ fn a_runner_joins_a_hub_with_a_code_an_admin_made_and_spends_it() {
 }
 
 #[test]
-fn a_runner_is_made_once_and_an_account_names_itself_in_the_tracker() {
-    let s = Scratch::new("runner-init");
-    let out = runner_command(&s).args(["init"]).output().unwrap();
+fn a_worker_is_made_once_and_an_account_names_itself_in_the_tracker() {
+    let s = Scratch::new("worker-init");
+    let out = worker_command(&s).args(["init"]).output().unwrap();
     assert!(out.status.success(), "{}", stderr_of(&out));
-    let written = read_runner(&s.runner_dir());
+    let written = read_worker(&s.worker_dir());
     assert_eq!(written["workspace"], "~/ensemble", "{written}");
     assert_eq!(
         written["ann_pool"],
@@ -1632,21 +1632,21 @@ fn a_runner_is_made_once_and_an_account_names_itself_in_the_tracker() {
         "{written}"
     );
     assert!(
-        !s.runner_dir().join("runner.yaml").exists(),
+        !s.worker_dir().join("worker.yaml").exists(),
         "its settings are kept in its database"
     );
-    let again = runner_command(&s).args(["init"]).output().unwrap();
+    let again = worker_command(&s).args(["init"]).output().unwrap();
     assert!(
         !again.status.success(),
         "it does not make it anew without --force"
     );
     // What the NixOS module runs before each start: no error, nothing changed.
-    let kept = runner_command(&s)
+    let kept = worker_command(&s)
         .args(["init", "--keep"])
         .output()
         .unwrap();
     assert!(kept.status.success(), "{}", stderr_of(&kept));
-    assert_eq!(read_runner(&s.runner_dir()), written);
+    assert_eq!(read_worker(&s.worker_dir()), written);
 
     hub_server_of(&s);
     let run = |args: &[&str]| hub_command(&s).args(args).output().unwrap();
@@ -1670,7 +1670,7 @@ fn a_runner_is_made_once_and_an_account_names_itself_in_the_tracker() {
 }
 
 #[test]
-fn an_issue_on_the_hub_server_is_worked_on_a_members_runner_and_reported_back() {
+fn an_issue_on_the_hub_server_is_worked_on_a_members_worker_and_reported_back() {
     let s = Scratch::new("hub-tasks");
     let cli = s.opencode("renamed it", "echo bar > a.txt");
     s.local_provider(NOWHERE);
@@ -1689,10 +1689,10 @@ fn an_issue_on_the_hub_server_is_worked_on_a_members_runner_and_reported_back() 
     std::fs::create_dir_all(hub.join("trackers/issues")).unwrap();
     let _hub = serve_hub(&s, &address);
 
-    // Ana's runner, with OpenCode on, signed in to the hub, and the project in
+    // Ana's worker, with OpenCode on, signed in to the hub, and the project in
     // its workspace.
-    runner_with_hub(&s, &format!("ws://{address}"), &token);
-    let _runner = start_runner(&s);
+    worker_with_hub(&s, &format!("ws://{address}"), &token);
+    let _worker = start_worker(&s);
     let project = "shop";
     let issue = hub.join("trackers/issues/7.md");
     std::fs::write(
@@ -1717,27 +1717,27 @@ fn an_issue_on_the_hub_server_is_worked_on_a_members_runner_and_reported_back() 
     }
 }
 
-/// The runner on another computer of the scratch, `machine`: its own config
-/// and state directories, with `runner_yaml` as its runner, working in the
+/// The worker on another computer of the scratch, `machine`: its own config
+/// and state directories, with `worker_yaml` as its worker, working in the
 /// machine's `workspace` folder unless it says otherwise, and signed in to the
 /// hubs the scratch signed in to.
-fn on_machine(scratch: &Scratch, machine: &str, runner: &Value) -> Command {
+fn on_machine(scratch: &Scratch, machine: &str, worker: &Value) -> Command {
     let home = scratch.0.with_extension("machines").join(machine);
-    let config = home.join("state").join("ensemble/runner");
-    let mut runner = runner.clone();
-    if runner["workspace"].is_null() {
-        runner["workspace"] = json!(home.join("workspace"));
+    let config = home.join("state").join("ensemble/worker");
+    let mut worker = worker.clone();
+    if worker["workspace"].is_null() {
+        worker["workspace"] = json!(home.join("workspace"));
     }
-    write_runner(&config, runner);
-    use ensemble_core::state::RunnerDir;
-    use ensemble_runner::kept::Tokens;
-    let signed = Tokens::load_from(&RunnerDir::new(scratch.runner_dir())).unwrap();
-    let mut tokens = Tokens::load_from(&RunnerDir::new(&config)).unwrap();
+    write_worker(&config, worker);
+    use ensemble_core::state::WorkerDir;
+    use ensemble_worker::kept::Tokens;
+    let signed = Tokens::load_from(&WorkerDir::new(scratch.worker_dir())).unwrap();
+    let mut tokens = Tokens::load_from(&WorkerDir::new(&config)).unwrap();
     for url in signed.urls() {
         tokens.set(url, signed.get(url).unwrap());
     }
     tokens.save().unwrap();
-    let mut c = Command::new(RUNNER);
+    let mut c = Command::new(WORKER);
     c.current_dir(scratch.path())
         .env(RESCAN_VARIABLE, "1")
         .envs(GIT_IDENTITY)
@@ -1748,27 +1748,27 @@ fn on_machine(scratch: &Scratch, machine: &str, runner: &Value) -> Command {
     c
 }
 
-/// `ensemble-runner serve` on the computer `machine`, whose runner's
-/// settings are `runner`, started and waited for until it is connected.
-fn serve_runner(scratch: &Scratch, url: &str, machine: &str, runner: &Value) -> Served {
-    serve_runner_saying(scratch, url, machine, runner, "connected to ws")
+/// `ensemble-worker serve` on the computer `machine`, whose worker's
+/// settings are `worker`, started and waited for until it is connected.
+fn serve_worker(scratch: &Scratch, url: &str, machine: &str, worker: &Value) -> Served {
+    serve_worker_saying(scratch, url, machine, worker, "connected to ws")
 }
 
-/// The runner of the computer `machine`, as [`serve_runner`], waited for
+/// The worker of the computer `machine`, as [`serve_worker`], waited for
 /// until it says `said`.
-fn serve_runner_saying(
+fn serve_worker_saying(
     scratch: &Scratch,
     url: &str,
     machine: &str,
-    runner: &Value,
+    worker: &Value,
     said: &str,
 ) -> Served {
-    // The runner names the hub it connects to.
-    let mut runner = runner.clone();
-    if runner["hub"].is_null() {
-        runner["hub"] = json!(url);
+    // The worker names the hub it connects to.
+    let mut worker = worker.clone();
+    if worker["hub"].is_null() {
+        worker["hub"] = json!(url);
     }
-    let mut child = on_machine(scratch, machine, &runner)
+    let mut child = on_machine(scratch, machine, &worker)
         .args(["serve"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1792,7 +1792,7 @@ fn serve_runner_saying(
 }
 
 #[test]
-fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_the_hub() {
+fn a_model_one_worker_shares_serves_another_workers_harness_and_the_hub_through_the_hub() {
     let s = Scratch::new("relay");
     let origin = bare_origin(&s, "shop");
     // The model server on ana's gpu box: it lists `small`, and answers every
@@ -1808,7 +1808,7 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
     let (hub, address, ana) = hub_server(&s);
     // The hub distills on the model the gpu box shares, and nothing else.
     let mut settings = read_hub(&hub);
-    settings["ann_pool"]["providers"]["gpu"] = json!({ "type": "runner", "runner": "ana/gpu" });
+    settings["ann_pool"]["providers"]["gpu"] = json!({ "type": "worker", "worker": "ana/gpu" });
     settings["ann_pool"]["models"]
         .as_array_mut()
         .unwrap()
@@ -1819,8 +1819,8 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
     write_hub(&hub, settings).unwrap();
     let _hub = serve_hub(&s, &address);
     let url = format!("ws://{address}");
-    let login = |machine: &str, runner: &Value| {
-        let out = on_machine(&s, machine, runner)
+    let login = |machine: &str, worker: &Value| {
+        let out = on_machine(&s, machine, worker)
             .args(["login", &url, "--token", &ana])
             .output()
             .unwrap();
@@ -1828,7 +1828,7 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
     };
 
     // The gpu box shares `small` of its model server, `local`.
-    let mut gpu = runner_doc(
+    let mut gpu = worker_doc(
         "gpu",
         pool(json!({ "local": openai(&server, 10) }), &["local:small"]),
     );
@@ -1836,9 +1836,9 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
     gpu["ann_pool"]["providers"]["local"]["max_concurrent"] = json!(2);
     gpu["ann_pool"]["models"][0]["shared"] = json!(true);
     login("gpu", &gpu);
-    let _gpu = serve_runner_saying(&s, &url, "gpu", &gpu, "sharing local:small through the hub");
+    let _gpu = serve_worker_saying(&s, &url, "gpu", &gpu, "sharing local:small through the hub");
     // The hub's admin sees what it shares, to reach it from its own pool.
-    let out = ensemble_hub(&s, &["runner", "models"]);
+    let out = ensemble_hub(&s, &["worker", "models"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
         stdout_of(&out)
@@ -1849,10 +1849,10 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
 
     // ana's laptop has no model server: its builtin harness runs on the gpu
     // box's.
-    let mut laptop = runner_doc(
+    let mut laptop = worker_doc(
         "laptop",
         pool(
-            json!({ "gpu-local": { "type": "runner", "runner": "ana/gpu" } }),
+            json!({ "gpu-local": { "type": "worker", "worker": "ana/gpu" } }),
             &["gpu-local:local:small"],
         ),
     );
@@ -1861,7 +1861,7 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
         "max_seconds": 1800, "max_steps": 50, "max_concurrent": 1, "max_tokens": 4000,
     });
     login("laptop", &laptop);
-    let _laptop = serve_runner(&s, &url, "laptop", &laptop);
+    let _laptop = serve_worker(&s, &url, "laptop", &laptop);
     let said = mcp_tool(
         &address,
         &ana,
@@ -1901,33 +1901,33 @@ fn a_model_one_runner_shares_serves_another_runners_harness_and_the_hub_through_
     );
 }
 
-/// The runner of the computer `machine`, named for it, with the hub at
+/// The worker of the computer `machine`, named for it, with the hub at
 /// `url`, its OpenCode harness run as `cli`: started and waited for until it
 /// is ready.
-fn machine_runner(scratch: &Scratch, machine: &str, url: &str, cli: &str) -> Served {
-    let mut settings = runner_doc(machine, local_provider(NOWHERE));
+fn machine_worker(scratch: &Scratch, machine: &str, url: &str, cli: &str) -> Served {
+    let mut settings = worker_doc(machine, local_provider(NOWHERE));
     settings["hub"] = json!(url);
     settings["harnesses"]["opencode"] = json!({
         "missing": false, "command": cli,
         "max_seconds": 1800, "max_steps": 30, "max_concurrent": 1, "models": [],
     });
-    let mut runner = on_machine(scratch, machine, &settings)
+    let mut worker = on_machine(scratch, machine, &settings)
         .args(["serve"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut said = BufReader::new(runner.stderr.take().unwrap());
+    let mut said = BufReader::new(worker.stderr.take().unwrap());
     let mut line = String::new();
     while !line.contains("' works in ") {
         line.clear();
-        assert!(said.read_line(&mut line).unwrap() > 0, "the runner stopped");
+        assert!(said.read_line(&mut line).unwrap() > 0, "the worker stopped");
     }
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut said, &mut std::io::sink());
     });
-    Served(runner)
+    Served(worker)
 }
 
 #[test]
@@ -1936,7 +1936,7 @@ fn a_task_stopped_on_one_computer_is_carried_on_by_another_from_its_pushed_branc
     let (_hub, address, token) = hub_server(&s);
     let _hub = serve_hub(&s, &address);
     let url = format!("ws://{address}");
-    runner_with_hub(&s, &url, &token);
+    worker_with_hub(&s, &url, &token);
 
     // One repository on a remote, cloned as `proj` into the workspace of the
     // desk and of the laptop.
@@ -1978,7 +1978,7 @@ fn a_task_stopped_on_one_computer_is_carried_on_by_another_from_its_pushed_branc
         git_in(&workspace.join("proj"), &["config", "user.email", "t@t"]);
     }
 
-    let mut desk = machine_runner(&s, "desk", &url, &cli);
+    let mut desk = machine_worker(&s, "desk", &url, &cli);
     add_task(&s, "proj", "Two parts", "do both parts");
     assert!(
         wait_for(30, || marker.exists()),
@@ -2002,7 +2002,7 @@ fn a_task_stopped_on_one_computer_is_carried_on_by_another_from_its_pushed_branc
     );
 
     // The laptop, whose workspace has `proj` too, takes it over.
-    let _laptop = machine_runner(&s, "laptop", &url, &cli);
+    let _laptop = machine_worker(&s, "laptop", &url, &cli);
     assert!(
         wait_for(30, || outcome_of(&s, "proj", "0001-two-parts").is_some()),
         "the laptop did not carry it on"
@@ -2025,7 +2025,7 @@ fn a_task_stopped_on_one_computer_is_carried_on_by_another_from_its_pushed_branc
 }
 
 /// A bare repository beside the scratch, `<name>.git`, with one commit on
-/// `main` holding `a.txt`: a project's remote, for a runner to clone.
+/// `main` holding `a.txt`: a project's remote, for a worker to clone.
 fn bare_origin(scratch: &Scratch, name: &str) -> PathBuf {
     let origin = scratch.0.with_extension(format!("{name}.git"));
     std::fs::create_dir_all(&origin).unwrap();
@@ -2048,7 +2048,7 @@ fn bare_origin(scratch: &Scratch, name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_repository_added_after_the_runner_started_gets_a_worker_and_a_task_brings_its_notes() {
+fn a_repository_added_after_the_worker_started_gets_a_loop_and_a_task_brings_its_notes() {
     let s = Scratch::new("added-later");
     let cli = s.opencode("deployed", "echo bar > a.txt");
     s.local_provider(NOWHERE);
@@ -2070,9 +2070,9 @@ fn a_repository_added_after_the_runner_started_gets_a_worker_and_a_task_brings_i
             related: Vec::new(),
         })
         .unwrap();
-    let _runner = start_runner(&s);
+    let _worker = start_worker(&s);
 
-    // The runner is listed with what it runs tasks on, though it shares
+    // The worker is listed with what it runs tasks on, though it shares
     // nothing.
     let runs_on =
         "- ana/desk: opencode on openai-local:qwen3-coder (medium), openai-local:small (medium)";
@@ -2080,21 +2080,21 @@ fn a_repository_added_after_the_runner_started_gets_a_worker_and_a_task_brings_i
         wait_for(15, || mcp_tool(
             &address,
             &token,
-            "runners",
+            "workers",
             serde_json::json!({})
         )
         .contains(runs_on)),
         "{}",
-        mcp_tool(&address, &token, "runners", serde_json::json!({}))
+        mcp_tool(&address, &token, "workers", serde_json::json!({}))
     );
-    let peers = stdout_of(&ensemble_runner(&s, &["peers"]));
+    let peers = stdout_of(&ensemble_worker(&s, &["peers"]));
     assert!(peers.contains("ana/desk\n  harnesses: opencode"), "{peers}");
 
-    // A repository put in the workspace while the runner runs gets a worker.
+    // A repository put in the workspace while the worker runs gets a loop.
     let shop = s.repo("shop");
     assert!(
-        wait_for(15, || s.state_of("shop").join("worker.lock").exists()),
-        "no worker for the repository added later"
+        wait_for(15, || s.state_of("shop").join("ensemble.lock").exists()),
+        "no loop for the repository added later"
     );
     let said = mcp_tool(
         &address,
@@ -2113,7 +2113,7 @@ fn a_repository_added_after_the_runner_started_gets_a_worker_and_a_task_brings_i
     assert!(
         wait_for(30, || outcome_of(&s, "shop", "0001-deploy-the-shop")
             .is_some()),
-        "the runner did not run the task"
+        "the worker did not run the task"
     );
     assert_eq!(
         git_in(&shop, &["show", "ensemble/0001-deploy-the-shop:a.txt"]),
@@ -2128,14 +2128,14 @@ fn a_repository_added_after_the_runner_started_gets_a_worker_and_a_task_brings_i
 }
 
 #[test]
-fn a_runner_with_no_copy_of_a_project_clones_the_repository_its_task_names() {
+fn a_worker_with_no_copy_of_a_project_clones_the_repository_its_task_names() {
     let s = Scratch::new("clone");
     let origin = bare_origin(&s, "shop");
     let cli = s.opencode("bar it is", "echo bar > a.txt");
     s.local_provider(NOWHERE);
     s.on_opencode(&cli);
     let (_hub, address, token) = with_hub(&s);
-    let _runner = start_runner(&s);
+    let _worker = start_worker(&s);
     let said = mcp_tool(
         &address,
         &token,
@@ -2147,7 +2147,7 @@ fn a_runner_with_no_copy_of_a_project_clones_the_repository_its_task_names() {
     assert!(said.contains("0001-bar-it"), "{said}");
     assert!(
         wait_for(60, || outcome_of(&s, "shop", "0001-bar-it").is_some()),
-        "the runner did not clone and run it"
+        "the worker did not clone and run it"
     );
     let outcome = outcome_of(&s, "shop", "0001-bar-it").unwrap();
     assert_eq!(
@@ -2169,14 +2169,14 @@ fn a_runner_with_no_copy_of_a_project_clones_the_repository_its_task_names() {
 }
 
 #[test]
-fn a_runner_asks_where_a_project_is_and_clones_what_it_is_told() {
+fn a_worker_asks_where_a_project_is_and_clones_what_it_is_told() {
     let s = Scratch::new("ask-where");
     let origin = bare_origin(&s, "shop");
     let cli = s.opencode("bar it is", "echo bar > a.txt");
     s.local_provider(NOWHERE);
     s.on_opencode(&cli);
     let (_hub, address, token) = with_hub(&s);
-    let _runner = start_runner(&s);
+    let _worker = start_worker(&s);
     mcp_tool(
         &address,
         &token,
@@ -2187,7 +2187,7 @@ fn a_runner_asks_where_a_project_is_and_clones_what_it_is_told() {
     );
     assert!(
         wait_for(30, || task_of(&s, "shop", "0001-bar-it").question.is_some()),
-        "the runner did not ask"
+        "the worker did not ask"
     );
     let question = task_of(&s, "shop", "0001-bar-it").question.unwrap();
     assert!(
@@ -2205,14 +2205,14 @@ fn a_runner_asks_where_a_project_is_and_clones_what_it_is_told() {
     assert!(said.contains("Answered"), "{said}");
     assert!(
         wait_for(60, || outcome_of(&s, "shop", "0001-bar-it").is_some()),
-        "the runner did not clone and run it"
+        "the worker did not clone and run it"
     );
     let task = task_of(&s, "shop", "0001-bar-it");
     assert_eq!(task.status, Some(ensemble_tasks::tasks::Status::Done));
     assert_eq!(
         task.ticket.repository.as_deref(),
         Some(origin.to_string_lossy().as_ref()),
-        "kept for every runner"
+        "kept for every worker"
     );
     assert_eq!(
         git_in(
@@ -2224,13 +2224,13 @@ fn a_runner_asks_where_a_project_is_and_clones_what_it_is_told() {
 }
 
 #[test]
-fn a_task_whose_repository_its_only_runner_cannot_clone_is_given_back_and_blocked() {
+fn a_task_whose_repository_its_only_worker_cannot_clone_is_given_back_and_blocked() {
     let s = Scratch::new("give-back");
     let cli = s.opencode("never", "true");
     s.local_provider(NOWHERE);
     s.on_opencode(&cli);
     let (_hub, address, token) = with_hub(&s);
-    let _runner = start_runner(&s);
+    let _worker = start_worker(&s);
     let nowhere = s.0.with_extension("nowhere.git");
     mcp_tool(
         &address,
@@ -2255,7 +2255,7 @@ fn a_task_whose_repository_its_only_runner_cannot_clone_is_given_back_and_blocke
     );
     let shown = shown();
     assert!(
-        shown.contains("\"runner\": \"desk\"") && shown.contains("desk cannot clone"),
+        shown.contains("\"worker\": \"desk\"") && shown.contains("desk cannot clone"),
         "{shown}"
     );
     let listed = mcp_tool(
@@ -2275,12 +2275,12 @@ fn a_task_whose_repository_its_only_runner_cannot_clone_is_given_back_and_blocke
 #[test]
 fn settings_are_changed_from_the_command_line_and_each_change_is_in_the_history() {
     let s = Scratch::new("config");
-    let runner = s.runner();
-    let get = |key: &str| read_runner(&runner)[key].clone();
+    let worker = s.worker();
+    let get = |key: &str| read_worker(&worker)[key].clone();
     assert_eq!(get("name"), "desk");
 
     // One that would not load is refused, and nothing changes.
-    let out = ensemble_runner(&s, &["settings", "name", "a b/c"]);
+    let out = ensemble_worker(&s, &["settings", "name", "a b/c"]);
     assert!(!out.status.success());
     assert!(
         stderr_of(&out).contains("nothing was changed"),
@@ -2288,16 +2288,16 @@ fn settings_are_changed_from_the_command_line_and_each_change_is_in_the_history(
         stderr_of(&out)
     );
     assert_eq!(get("name"), "desk");
-    let out = ensemble_runner(&s, &["settings", "workspace", "~/code"]);
+    let out = ensemble_worker(&s, &["settings", "workspace", "~/code"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
-    let shown = stdout_of(&ensemble_runner(&s, &["settings", "show"]));
+    let shown = stdout_of(&ensemble_worker(&s, &["settings", "show"]));
     assert!(
         shown.contains("name: desk") && shown.contains("workspace: ~/code"),
         "{shown}"
     );
-    let json = stdout_of(&ensemble_runner(&s, &["settings", "show", "--json"]));
+    let json = stdout_of(&ensemble_worker(&s, &["settings", "show", "--json"]));
     assert!(json.contains("\"workspace\": \"~/code\""), "{json}");
-    let history = stdout_of(&ensemble_runner(&s, &["settings", "history"]));
+    let history = stdout_of(&ensemble_worker(&s, &["settings", "history"]));
     assert!(history.contains("local  settings.workspace"), "{history}");
     assert!(
         !history.contains("settings.name"),
@@ -2306,15 +2306,15 @@ fn settings_are_changed_from_the_command_line_and_each_change_is_in_the_history(
 }
 
 #[test]
-fn a_runners_harnesses_are_added_given_models_and_changed_from_the_command_line() {
+fn a_workers_harnesses_are_added_given_models_and_changed_from_the_command_line() {
     use std::os::unix::fs::PermissionsExt;
     let s = Scratch::new("harnesses");
-    let runner = s.runner();
+    let worker = s.worker();
     // A `claude` on PATH, logged in to nothing; no other CLI anywhere.
     let bin = s.write("bin/claude", "#!/bin/sh\nexit 0\n");
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |args: &[&str]| {
-        runner_command(&s)
+        worker_command(&s)
             .args(args)
             .env("PATH", bin.parent().unwrap())
             .env("CLAUDE_CONFIG_DIR", s.path().join("claude-config"))
@@ -2324,7 +2324,7 @@ fn a_runners_harnesses_are_added_given_models_and_changed_from_the_command_line(
             .output()
             .unwrap()
     };
-    let harness = |kind: &str| read_runner(&runner)["harnesses"][kind].clone();
+    let harness = |kind: &str| read_worker(&worker)["harnesses"][kind].clone();
     let limits = [
         "--max-seconds",
         "1800",
@@ -2467,61 +2467,61 @@ fn a_runners_harnesses_are_added_given_models_and_changed_from_the_command_line(
 }
 
 #[test]
-fn signing_in_to_a_hub_names_it_in_the_runner_and_signing_out_takes_it_out() {
+fn signing_in_to_a_hub_names_it_in_the_worker_and_signing_out_takes_it_out() {
     let s = Scratch::new("login-names-hub");
     let (_hub, address, token) = hub_server(&s);
     let _hub = serve_hub(&s, &address);
-    s.runner();
+    s.worker();
     let url = format!("ws://{address}");
-    let out = ensemble_runner(&s, &["login", &url, "--token", &token]);
+    let out = ensemble_worker(&s, &["login", &url, "--token", &token]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
-        stdout_of(&out).contains("The runner names this hub now"),
+        stdout_of(&out).contains("The worker names this hub now"),
         "{}",
         stdout_of(&out)
     );
-    assert_eq!(read_runner(&s.runner_dir())["hub"], json!(url));
-    let status = stdout_of(&ensemble_runner(&s, &["status"]));
+    assert_eq!(read_worker(&s.worker_dir())["hub"], json!(url));
+    let status = stdout_of(&ensemble_worker(&s, &["status"]));
     assert!(
         status.contains(&format!("hub: {url}, signed in")),
         "{status}"
     );
 
-    let out = ensemble_runner(&s, &["logout", &url]);
+    let out = ensemble_worker(&s, &["logout", &url]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
-        stdout_of(&out).contains("The runner names no hub now"),
+        stdout_of(&out).contains("The worker names no hub now"),
         "{}",
         stdout_of(&out)
     );
-    assert!(read_runner(&s.runner_dir())["hub"].is_null());
+    assert!(read_worker(&s.worker_dir())["hub"].is_null());
 }
 
 #[test]
-fn a_running_runner_makes_a_change_to_its_settings_itself() {
+fn a_running_worker_makes_a_change_to_its_settings_itself() {
     let s = Scratch::new("config-running");
-    s.runner();
+    s.worker();
     // Not running: the command makes it, and nothing needs saying.
-    let out = ensemble_runner(&s, &["settings", "name", "desk-2"]);
+    let out = ensemble_worker(&s, &["settings", "name", "desk-2"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(stderr_of(&out).is_empty(), "{}", stderr_of(&out));
-    let mut runner = start_runner(&s);
-    let out = ensemble_runner(&s, &["settings", "name", "desk"]);
+    let mut worker = start_worker(&s);
+    let out = ensemble_worker(&s, &["settings", "name", "desk"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert!(
-        stderr_of(&out).contains("The running runner"),
-        "the running runner made it: {}",
+        stderr_of(&out).contains("The running worker"),
+        "the running worker made it: {}",
         stderr_of(&out)
     );
     // Its errors come back as they are.
-    let out = ensemble_runner(&s, &["settings", "name", "a b/c"]);
+    let out = ensemble_worker(&s, &["settings", "name", "a b/c"]);
     assert!(
         stderr_of(&out).contains("nothing was changed"),
         "{}",
         stderr_of(&out)
     );
-    sigterm(&runner);
-    let _ = runner.wait();
+    sigterm(&worker);
+    let _ = worker.wait();
 }
 
 #[test]
@@ -2777,7 +2777,7 @@ fn an_admin_adds_providers_and_their_keys_without_naming_a_variable_and_adds_mod
     let tested = stdout_of(&hub_with_stdin(&s, &["provider", "test", "laya"], ""));
     assert!(tested.contains("laya: answers, serves laya"), "{tested}");
 
-    // The task picker: decision models alone, how sure of the worker they
+    // The task picker: decision models alone, how sure of the assignment they
     // must be, and the questions they are asked first.
     let out = hub_with_stdin(&s, &["tasks", "picker", "set", "--off"], "");
     assert!(out.status.success(), "{}", stderr_of(&out));
@@ -2791,7 +2791,7 @@ fn an_admin_adds_providers_and_their_keys_without_naming_a_variable_and_adds_mod
     );
     let out = hub_with_stdin(&s, &["tasks", "picker", "set", "laya:laya"], "");
     assert!(
-        stderr_of(&out).contains("how sure of the worker"),
+        stderr_of(&out).contains("how sure of the assignment"),
         "{}",
         stderr_of(&out)
     );
@@ -2864,7 +2864,7 @@ fn an_admin_adds_providers_and_their_keys_without_naming_a_variable_and_adds_mod
         "{shown}"
     );
     let picker = &yaml()["task_picker"];
-    assert_eq!(picker["worker_min_confidence"], json!(0.6));
+    assert_eq!(picker["assignment_min_confidence"], json!(0.6));
     assert_eq!(picker["questions"].as_array().unwrap().len(), 4);
     let out = hub_with_stdin(&s, &["tasks", "picker", "remove-question", "tools"], "");
     assert!(out.status.success(), "{}", stderr_of(&out));
@@ -2924,12 +2924,12 @@ fn an_admin_adds_providers_and_their_keys_without_naming_a_variable_and_adds_mod
 }
 
 #[test]
-fn a_runners_owner_adds_providers_and_shares_their_models() {
-    let s = Scratch::new("runner-providers");
-    let runner_yaml = s.local_provider(NOWHERE);
+fn a_workers_owner_adds_providers_and_shares_their_models() {
+    let s = Scratch::new("worker-providers");
+    let worker_yaml = s.local_provider(NOWHERE);
     s.on_opencode("opencode");
     let run = |args: &[&str]| {
-        let mut child = runner_command(&s)
+        let mut child = worker_command(&s)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2939,17 +2939,17 @@ fn a_runners_owner_adds_providers_and_shares_their_models() {
         drop(child.stdin.take());
         child.wait_with_output().unwrap()
     };
-    let yaml = || read_runner(&runner_yaml);
+    let yaml = || read_worker(&worker_yaml);
 
-    // Nothing but the picker uses a runner's models: one is taken out as
+    // Nothing but the picker uses a worker's models: one is taken out as
     // asked.
     let out = run(&["model", "remove", "openai-local:small"]);
     assert!(out.status.success(), "{}", stderr_of(&out));
 
     // A model is shared through a hub, which it names, once it is added.
-    let mut named = read_runner(&runner_yaml);
+    let mut named = read_worker(&worker_yaml);
     named["hub"] = json!("ws://127.0.0.1:1");
-    write_runner(&runner_yaml, named);
+    write_worker(&worker_yaml, named);
     // A decision model's API is the hub's alone.
     let out = run(&[
         "provider",
@@ -2988,7 +2988,7 @@ fn a_runners_owner_adds_providers_and_shares_their_models() {
         "{}",
         stderr_of(&out)
     );
-    // A runner's LLM may answer a task alone: how much it answers is the
+    // A worker's LLM may answer a task alone: how much it answers is the
     // person's to say.
     let out = run(&["model", "add", "gpu:big"]);
     assert!(
@@ -3041,8 +3041,8 @@ fn a_runners_owner_adds_providers_and_shares_their_models() {
     assert!(out.status.success(), "{}", stderr_of(&out));
     assert_eq!(shared(), json!(false), "{}", yaml());
 
-    // Its key is kept sealed in the runner's database, as the hub keeps its own.
-    let mut child = runner_command(&s)
+    // Its key is kept sealed in the worker's database, as the hub keeps its own.
+    let mut child = worker_command(&s)
         .args(["provider", "key", "gpu"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -3052,9 +3052,9 @@ fn a_runners_owner_adds_providers_and_shares_their_models() {
     child.stdin.take().unwrap().write_all(b"sk-gpu\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", stderr_of(&out));
-    let dir = s.runner_dir();
+    let dir = s.worker_dir();
     assert_eq!(
-        ensemble_runner::kept::keys(&ensemble_core::state::RunnerDir::new(&dir))
+        ensemble_worker::kept::keys(&ensemble_core::state::WorkerDir::new(&dir))
             .all()
             .unwrap()["ENSEMBLE_PROVIDER_GPU_KEY"],
         "sk-gpu"
@@ -3320,8 +3320,8 @@ fn a_task_that_only_needs_an_answer_is_answered_by_a_model_alone_with_no_folder_
     }]);
     write_hub(&hub, settings).unwrap();
     let _hub = serve_hub(&s, &address);
-    runner_with_hub(&s, &format!("ws://{address}"), &token);
-    let _runner = start_runner(&s);
+    worker_with_hub(&s, &format!("ws://{address}"), &token);
+    let _worker = start_worker(&s);
     let id = add_task(
         &s,
         "notes",

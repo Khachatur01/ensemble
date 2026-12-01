@@ -1,17 +1,17 @@
-//! What a runner tells the hub server it names about itself.
-//! `ensemble-runner serve` keeps it whenever its settings name a hub.
+//! What a worker tells the hub server it names about itself.
+//! `ensemble-worker serve` keeps it whenever its settings name a hub.
 //!
-//! It keeps one connection to the hub and says what the runner is
-//! (`runner`): its name, its harnesses that may run, each with the models it
+//! It keeps one connection to the hub and says what the worker is
+//! (`worker`): its name, its harnesses that may run, each with the models it
 //! can drive, and the models of its pool that may answer a task alone. So
-//! the hub knows which runners are connected, and which may take an
+//! the hub knows which workers are connected, and which may take an
 //! account's tasks.
 
 use ensemble_agents::means::{Alone, Busy, Means, Pair};
-use ensemble_config::{HarnessKind, Runner};
+use ensemble_config::{HarnessKind, Worker};
 use ensemble_core::runtime;
 use ensemble_link::client::{Connection, Failure, Token};
-use ensemble_link::protocol::{RUNNER, RUNNER_BUSY};
+use ensemble_link::protocol::{WORKER, WORKER_BUSY};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,28 +21,28 @@ use std::time::Duration;
 /// Why a connection ended when the token was replaced.
 const REPLACED: &str = "signed in again with a new token";
 
-/// A runner's link to its hub, ready to connect.
-pub struct Worker {
+/// A worker's link to its hub, ready to connect.
+pub struct Presence {
     url: String,
     token: Token,
-    runner: Runner,
+    worker: Worker,
     /// What it runs tasks on.
     means: Arc<Means>,
 }
 
-impl Worker {
-    /// A worker for `runner`, running tasks on `means`, reaching the hub at
+impl Presence {
+    /// The presence of `worker`, running tasks on `means`, reaching the hub at
     /// `url` with `token`, and again with the new one when it is replaced.
-    pub fn new(url: &str, token: Token, runner: Runner, means: Arc<Means>) -> Worker {
-        Worker {
+    pub fn new(url: &str, token: Token, worker: Worker, means: Arc<Means>) -> Presence {
+        Presence {
             url: url.to_string(),
             token,
-            runner,
+            worker,
             means,
         }
     }
 
-    /// What this runner says it is when it connects: each harness that may
+    /// What this worker says it is when it connects: each harness that may
     /// run with the models it can drive, the models of its pool that may
     /// answer a task alone, and its providers' limits.
     fn hello(&self) -> Value {
@@ -65,7 +65,7 @@ impl Worker {
             })
             .collect();
         json!({
-            "name": self.runner.name,
+            "name": self.worker.name,
             "harnesses": harnesses,
             "alone": self.means.alone().iter().map(alone).collect::<Vec<_>>(),
             "providers": self.means.provider_limits(),
@@ -73,7 +73,7 @@ impl Worker {
     }
 
     /// Serve the hub until `stop` is set, connecting again when the link
-    /// breaks. A hub that refuses the runner (a name taken) makes it return,
+    /// breaks. A hub that refuses the worker (a name taken) makes it return,
     /// saying why.
     pub async fn work(&self, stop: &AtomicBool, say: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
         let mut backoff = Duration::from_secs(1);
@@ -121,13 +121,13 @@ impl Worker {
         let mut link = Connection::open(&self.url, &self.token.get())
             .await
             .map_err(Failure::Broken)?;
-        let me = link.call(RUNNER, self.hello()).await?;
+        let me = link.call(WORKER, self.hello()).await?;
         let mut busy = self.means.busy();
         busy.mark_changed();
         say(&format!(
-            "connected to {} as the runner {}",
+            "connected to {} as the worker {}",
             self.url,
-            me["runner"].as_str().unwrap_or("?")
+            me["worker"].as_str().unwrap_or("?")
         ));
         let result = loop {
             tokio::select! {
@@ -135,7 +135,7 @@ impl Worker {
                 Ok(()) = replaced.changed() => break Err(Failure::Broken(REPLACED.into())),
                 Ok(()) = busy.changed() => {
                     let now = told(&busy.borrow_and_update());
-                    if let Err(e) = link.send(RUNNER_BUSY, now).await {
+                    if let Err(e) = link.send(WORKER_BUSY, now).await {
                         break Err(Failure::Broken(e));
                     }
                 }
@@ -152,7 +152,7 @@ impl Worker {
     }
 }
 
-/// A model a harness can drive, as the runner tells the hub.
+/// A model a harness can drive, as the worker tells the hub.
 fn model(pair: &Pair) -> Value {
     json!({
         "model": pair.model_name(),
@@ -164,7 +164,7 @@ fn model(pair: &Pair) -> Value {
     })
 }
 
-/// A model of the pool that may answer a task alone, as the runner tells
+/// A model of the pool that may answer a task alone, as the worker tells
 /// the hub.
 fn alone(a: &Alone) -> Value {
     json!({
@@ -177,7 +177,7 @@ fn alone(a: &Alone) -> Value {
     })
 }
 
-/// How busy the runner is, as it tells the hub.
+/// How busy the worker is, as it tells the hub.
 fn told(busy: &Busy) -> Value {
     let harnesses: BTreeMap<&str, u32> = busy
         .harnesses

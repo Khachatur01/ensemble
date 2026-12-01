@@ -1,4 +1,4 @@
-//! The runner's side of the link: one WebSocket to a hub server
+//! The worker's side of the link: one WebSocket to a hub server
 //! ([`Connection`]); a link that opens one when it is first needed, and again
 //! once when it breaks ([`Link`]); and signing in without a token, for one
 //! ([`sign_in`]). Every link says the protocol version it speaks.
@@ -109,7 +109,7 @@ impl Connection {
             })
     }
 
-    /// Ask the hub without waiting for its answer: what a runner says about a
+    /// Ask the hub without waiting for its answer: what a worker says about a
     /// run while it goes on reading events. The answer is read, and dropped,
     /// with the events. Returns the request's id.
     pub async fn send(&mut self, method: &str, params: Value) -> Result<u64, String> {
@@ -178,7 +178,7 @@ async fn handshake(url: &str, target: &str, token: Option<&str>) -> Result<Socke
     .map_err(|_| format!("cannot reach the hub {url}: it did not answer in time"))?;
     let (socket, _) = opened.map_err(|e| match e {
         tungstenite::Error::Http(resp) if resp.status() == 401 => format!(
-            "the hub {url} did not accept the token; `ensemble-runner login {url}` with a new one"
+            "the hub {url} did not accept the token; `ensemble-worker login {url}` with a new one"
         ),
         tungstenite::Error::Http(resp) if resp.status() == 426 => {
             format!("the hub {url} refused the link: {}", outdated(&resp))
@@ -188,7 +188,7 @@ async fn handshake(url: &str, target: &str, token: Option<&str>) -> Result<Socke
     Ok(socket)
 }
 
-/// A runner's relay socket to the hub `url`, signed in with `token`
+/// A worker's relay socket to the hub `url`, signed in with `token`
 /// (`crate::relay`).
 pub async fn relay_socket(url: &str, token: &str) -> Result<Socket, String> {
     let url = crate::tokens::normal(url);
@@ -196,7 +196,7 @@ pub async fn relay_socket(url: &str, token: &str) -> Result<Socket, String> {
     handshake(&url, &target, Some(token)).await
 }
 
-/// Why a hub refused a runner of another version: what it said, or, when its
+/// Why a hub refused a worker of another version: what it said, or, when its
 /// words did not come with the refusal, what the version it names means.
 fn outdated(resp: &tungstenite::http::Response<Option<Vec<u8>>>) -> String {
     let said = resp
@@ -235,7 +235,7 @@ pub async fn sign_in(url: &str, method: &str, params: Value) -> Result<String, F
         .ok_or_else(|| Failure::Hub(format!("the hub answered `{method}` with no token")))
 }
 
-/// Who the runner is on the hub, and what it may do there.
+/// Who the worker is on the hub, and what it may do there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hello {
     pub user: String,
@@ -243,7 +243,7 @@ pub struct Hello {
     pub permissions: Vec<String>,
 }
 
-/// A hub token that may be replaced while it is used, as when `ensemble-runner
+/// A hub token that may be replaced while it is used, as when `ensemble-worker
 /// login` signs in again: every link given it connects again with the new one.
 #[derive(Clone)]
 pub struct Token(std::sync::Arc<tokio::sync::watch::Sender<String>>);
@@ -389,7 +389,7 @@ mod tests {
     }
 
     /// A stand-in hub that refuses every link as one of version `hub` does,
-    /// with its words when `say` is set, and says what version the runner
+    /// with its words when `say` is set, and says what version the worker
     /// sent.
     async fn hub_of_version(hub: u32, say: bool) -> (String, tokio::sync::mpsc::Receiver<String>) {
         use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -403,9 +403,9 @@ mod tests {
                 #[allow(clippy::result_large_err)]
                 let refuse = move |req: &Request, _: Response| -> Result<Response, ErrorResponse> {
                     let sent = req.headers()[VERSION_HEADER].to_str().unwrap().to_string();
-                    let runner = sent.parse().ok();
+                    let worker = sent.parse().ok();
                     heard.try_send(sent).unwrap();
-                    let words = say.then(|| crate::protocol::mismatch(hub, runner));
+                    let words = say.then(|| crate::protocol::mismatch(hub, worker));
                     let mut resp = ErrorResponse::new(words);
                     *resp.status_mut() = tungstenite::http::StatusCode::UPGRADE_REQUIRED;
                     resp.headers_mut()
@@ -425,12 +425,12 @@ mod tests {
         assert_eq!(heard.recv().await.unwrap(), VERSION.to_string());
         assert!(
             err.contains(&format!(
-                "this hub speaks link protocol {}, the runner {VERSION}: update ensemble-runner",
+                "this hub speaks link protocol {}, the worker {VERSION}: update ensemble-worker",
                 VERSION + 1
             )),
             "{err}"
         );
-        // A refusal without words: the runner says it from the version named.
+        // A refusal without words: the worker says it from the version named.
         let (url, _heard) = hub_of_version(VERSION - 1, false).await;
         let err = sign_in(&url, crate::protocol::JOIN, json!({}))
             .await

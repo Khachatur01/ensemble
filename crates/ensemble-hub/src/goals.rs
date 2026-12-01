@@ -1076,7 +1076,7 @@ fn import(c: &HubContext, text: &str, change: Change) -> Result<Value, Error> {
 
 /// `given`, `<provider>:<model>`, as a model of the hub's ANN pool that is on
 /// and of `use_`, and, unless not asked to check, one its provider serves now;
-/// a model of a runner only the running hub reaches.
+/// a model of a worker only the running hub reaches.
 pub(crate) fn model_of<'g>(
     c: &HubContext,
     given: &'g str,

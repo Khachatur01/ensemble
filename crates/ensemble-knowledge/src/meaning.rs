@@ -58,7 +58,7 @@ impl Memory {
     }
 
     /// Embed every note that has no vector for its text yet, so that a recall
-    /// need not: what the hub's worker does after it writes notes. How many
+    /// need not: what the hub's distiller does after it writes notes. How many
     /// it embedded.
     pub fn embed_notes(&self) -> Result<usize, String> {
         if self.knowledge().embed.is_none() {

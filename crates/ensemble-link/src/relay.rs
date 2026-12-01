@@ -1,13 +1,13 @@
-//! Model calls relayed through the hub: the frames of a runner's second
-//! WebSocket, at [`PATH`], beside its link. A call to a model another runner
-//! shares goes from the caller to the hub, from the hub to the runner that
+//! Model calls relayed through the hub: the frames of a worker's second
+//! WebSocket, at [`PATH`], beside its link. A call to a model another worker
+//! shares goes from the caller to the hub, from the hub to the worker that
 //! serves it, which calls its own provider, and its answer streams back the
-//! same way. The hub calls runners' models on this path too, from its side.
+//! same way. The hub calls workers' models on this path too, from its side.
 //!
-//! The runner says what it shares first ([`Offer`]), and the hub answers with
+//! The worker says what it shares first ([`Offer`]), and the hub answers with
 //! its name as the hub knows it, or why it refuses, and closes. Then each
-//! side may start calls: a runner to reach others' models, the hub to have
-//! the runner serve one of its own. Every call is numbered by whoever started
+//! side may start calls: a worker to reach others' models, the hub to have
+//! the worker serve one of its own. Every call is numbered by whoever started
 //! it, and its frames go one way or the other:
 //!
 //! - from the caller: [`Frame::Open`], the request's body in [`Frame::Body`]
@@ -26,19 +26,19 @@ use serde_json::{Value, json};
 use std::time::Duration;
 pub use tokio_tungstenite::tungstenite::Message;
 
-/// The path of a runner's relay socket on the hub's port.
+/// The path of a worker's relay socket on the hub's port.
 pub const PATH: &str = "/relay";
-/// How long a call waits for a runner that serves as many calls as it takes
+/// How long a call waits for a worker that serves as many calls as it takes
 /// at once, before it is answered busy.
 pub const BUSY_WAIT: Duration = Duration::from_secs(10);
 /// The most of a body sent in one frame.
 pub const CHUNK: usize = 64 * 1024;
 /// The status of an answer that says the model cannot be reached now: its
-/// runner is not connected, or busy, or the call may not use it. The caller
+/// worker is not connected, or busy, or the call may not use it. The caller
 /// tries the next model of its list.
 pub const UNAVAILABLE: u16 = 503;
 
-/// What a runner says first on its relay socket.
+/// What a worker says first on its relay socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     /// Its name, which the hub knows it by as `<owner>/<name>`.
@@ -47,17 +47,17 @@ pub struct Offer {
     pub providers: std::collections::BTreeMap<String, Shared>,
 }
 
-/// One provider a runner shares models of.
+/// One provider a worker shares models of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shared {
-    /// The most calls to it at once, the runner's own and others' together;
+    /// The most calls to it at once, the worker's own and others' together;
     /// the hub keeps others' waiting for a place among them.
     pub max_concurrent: u32,
     /// The models of it shared.
     pub models: Vec<SharedModel>,
 }
 
-/// A model a runner shares, and what it is, as its settings say: a model's
+/// A model a worker shares, and what it is, as its settings say: a model's
 /// `kind` as the ANN pool keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedModel {
@@ -65,14 +65,14 @@ pub struct SharedModel {
     pub kind: Value,
 }
 
-/// What a call asks for: a request to the model of `provider` of `runner`
+/// What a call asks for: a request to the model of `provider` of `worker`
 /// the request's body names, at `path` of the provider's base URL. With no
-/// provider, it asks the runner which models it shares: `GET /models`, which
+/// provider, it asks the worker which models it shares: `GET /models`, which
 /// the hub answers itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
-    /// `<owner>/<name>`, as the hub knows the runner.
-    pub runner: String,
+    /// `<owner>/<name>`, as the hub knows the worker.
+    pub worker: String,
     #[serde(default)]
     pub provider: String,
     pub method: String,
@@ -265,7 +265,7 @@ pub fn body_frames(call: u64, body: &[u8]) -> Vec<Frame> {
         .collect()
 }
 
-/// The provider of the model a request's `body` names as the runner that
+/// The provider of the model a request's `body` names as the worker that
 /// shares it names it, `<provider>:<id>`, and the body naming it `<id>`, as
 /// that provider serves it; none for a body that names no model so.
 pub fn routed(body: &[u8]) -> Option<(String, Vec<u8>)> {
@@ -280,7 +280,7 @@ pub fn routed(body: &[u8]) -> Option<(String, Vec<u8>)> {
     Some((provider, serde_json::to_vec(&json).ok()?))
 }
 
-/// What `GET /models` of a runner answers: the models it shares, each named
+/// What `GET /models` of a worker answers: the models it shares, each named
 /// `<provider>:<id>`, as an OpenAI-compatible list.
 pub fn models_answer(names: &[String]) -> Vec<u8> {
     let data: Vec<Value> = names
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn every_frame_comes_back_as_it_went() {
         let open = Open {
-            runner: "ana/gpu-box".into(),
+            worker: "ana/gpu-box".into(),
             provider: "local".into(),
             method: "POST".into(),
             path: "/chat/completions".into(),
@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_is_routed_to_its_source_as_the_runner_that_shares_it_names_it() {
+    fn a_model_is_routed_to_its_source_as_the_worker_that_shares_it_names_it() {
         let (provider, body) = routed(br#"{"model":"ollama:qwen3.5:9b","stream":true}"#).unwrap();
         assert_eq!(provider, "ollama");
         let body: Value = serde_json::from_slice(&body).unwrap();

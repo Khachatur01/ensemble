@@ -1,6 +1,6 @@
-//! Where the runner keeps its settings, the keys of its providers and its hub
+//! Where the worker keeps its settings, the keys of its providers and its hub
 //! tokens: in typed tables of its core's database,
-//! `<config-dir>/runner/core/database.db`, so that its operations change
+//! `<config-dir>/worker/core/database.db`, so that its operations change
 //! them, and where it runs, such as the NixOS module, only runs it. The
 //! ANN pool, the keys, sealed by the `master.key` beside the database, and
 //! the audit log are kept as a hub's are ([`ensemble_store::kept`]), and its
@@ -10,9 +10,9 @@
 
 use ensemble_config::kept::{Change, Keep};
 use ensemble_config::{
-    BuiltinHarness, CliHarness, HarnessKind, HarnessModel, HarnessesSetting, Runner, RunnerSettings,
+    BuiltinHarness, CliHarness, HarnessKind, HarnessModel, HarnessesSetting, Worker, WorkerSettings,
 };
-use ensemble_core::state::RunnerDir;
+use ensemble_core::state::WorkerDir;
 use ensemble_link::tokens::normal;
 use ensemble_store::kept::{self, audited, int, named, num, pool_rows, read_pool, some_text, txt};
 use ensemble_store::{optional, rows, text, transaction};
@@ -20,17 +20,17 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// What keeps a provider's key, for what is said.
-const PROGRAM: &str = "ensemble-runner";
+const PROGRAM: &str = "ensemble-worker";
 
-/// What the runner's settings are called in what is said.
-pub const SETTINGS_NAME: &str = "the runner's settings";
+/// What the worker's settings are called in what is said.
+pub const SETTINGS_NAME: &str = "the worker's settings";
 
-/// The tables of a runner's settings, besides its ANN pool: one row of
+/// The tables of a worker's settings, besides its ANN pool: one row of
 /// them, one for each harness a person added and one for each model of its
 /// own vendor's added to Claude Code or Codex; and of its hub tokens, each
 /// sealed by the master key.
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS runner_settings (
+CREATE TABLE IF NOT EXISTS worker_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     name TEXT NOT NULL,
     workspace TEXT NOT NULL,
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS hub_tokens (
 );
 ";
 
-/// Open the database of the runner's core in `dir`, with its tables, and
+/// Open the database of the worker's core in `dir`, with its tables, and
 /// run `work` on it.
 fn core<T>(
     dir: &Path,
@@ -67,37 +67,37 @@ fn core<T>(
     ensemble_store::kept_with(dir, SCHEMA, work)
 }
 
-/// The folder of this computer's runner, `runner/` in `--config-dir`: a
-/// computer runs one runner.
-pub fn dir() -> Result<RunnerDir, String> {
-    RunnerDir::this()
+/// The folder of this computer's worker, `worker/` in `--config-dir`: a
+/// computer runs one worker.
+pub fn dir() -> Result<WorkerDir, String> {
+    WorkerDir::this()
 }
 
-/// The settings of the runner in `dir`, in its core's database.
-pub fn settings(dir: &RunnerDir) -> RunnerStore {
-    RunnerStore::new(&dir.core())
+/// The settings of the worker in `dir`, in its core's database.
+pub fn settings(dir: &WorkerDir) -> WorkerStore {
+    WorkerStore::new(&dir.core())
 }
 
-/// The keys the runner in `dir` keeps, sealed in its core's database.
-pub fn keys(dir: &RunnerDir) -> kept::Keys {
+/// The keys the worker in `dir` keeps, sealed in its core's database.
+pub fn keys(dir: &WorkerDir) -> kept::Keys {
     kept::Keys::new(&dir.core(), PROGRAM)
 }
 
-/// Where the runner in `dir` looks for a variable: the environment, then
+/// Where the worker in `dir` looks for a variable: the environment, then
 /// the keys it keeps.
-pub fn variables(dir: &RunnerDir) -> Result<kept::Variables, String> {
+pub fn variables(dir: &WorkerDir) -> Result<kept::Variables, String> {
     kept::Variables::new(&keys(dir))
 }
 
-/// `settings` as the runner in `dir`, with the keys they name.
-pub fn resolve(settings: &RunnerSettings, dir: &RunnerDir) -> Result<Runner, String> {
+/// `settings` as the worker in `dir`, with the keys they name.
+pub fn resolve(settings: &WorkerSettings, dir: &WorkerDir) -> Result<Worker, String> {
     let env = variables(dir)?;
     settings.resolve(dir, &env).map_err(|e| e.to_string())
 }
 
-/// This computer's runner, with the keys its settings name; none before it
+/// This computer's worker, with the keys its settings name; none before it
 /// has settings.
-pub fn load() -> Result<Option<Runner>, String> {
+pub fn load() -> Result<Option<Worker>, String> {
     let dir = dir()?;
     match settings(&dir).read()? {
         Some(s) => resolve(&s, &dir).map(Some),
@@ -105,32 +105,32 @@ pub fn load() -> Result<Option<Runner>, String> {
     }
 }
 
-/// The settings of the runner in a folder, in its database.
-pub struct RunnerStore {
+/// The settings of the worker in a folder, in its database.
+pub struct WorkerStore {
     dir: PathBuf,
 }
 
-impl RunnerStore {
+impl WorkerStore {
     pub fn new(dir: &Path) -> Self {
-        RunnerStore {
+        WorkerStore {
             dir: dir.to_path_buf(),
         }
     }
 }
 
-impl Keep<RunnerSettings> for RunnerStore {
-    fn read(&self) -> Result<Option<RunnerSettings>, String> {
+impl Keep<WorkerSettings> for WorkerStore {
+    fn read(&self) -> Result<Option<WorkerSettings>, String> {
         core(&self.dir, async |c| {
             let found = rows(
                 c,
-                "SELECT name, workspace, hub FROM runner_settings WHERE id = 1",
+                "SELECT name, workspace, hub FROM worker_settings WHERE id = 1",
                 vec![],
             )
             .await?;
             let Some(r) = found.first() else {
                 return Ok(None);
             };
-            Ok(Some(RunnerSettings {
+            Ok(Some(WorkerSettings {
                 name: some_text(&r[0], "name")?,
                 workspace: some_text(&r[1], "workspace")?,
                 hub: text(&r[2]),
@@ -140,11 +140,11 @@ impl Keep<RunnerSettings> for RunnerStore {
         })
     }
 
-    fn write(&self, s: &RunnerSettings, change: &Change) -> Result<(), String> {
+    fn write(&self, s: &WorkerSettings, change: &Change) -> Result<(), String> {
         let mut statements = vec![
-            ("DELETE FROM runner_settings", vec![]),
+            ("DELETE FROM worker_settings", vec![]),
             (
-                "INSERT INTO runner_settings (id, name, workspace, hub) VALUES (1, ?1, ?2, ?3)",
+                "INSERT INTO worker_settings (id, name, workspace, hub) VALUES (1, ?1, ?2, ?3)",
                 vec![txt(&s.name), txt(&s.workspace), optional(s.hub.as_deref())],
             ),
         ];
@@ -257,21 +257,21 @@ async fn read_harnesses(c: &ensemble_store::Connection) -> Result<HarnessesSetti
     Ok(harnesses)
 }
 
-/// The runner's hub tokens, one per hub URL, each sealed by its master key
-/// for its URL: `ensemble-runner login` and `ensemble-runner join` keep them.
+/// The worker's hub tokens, one per hub URL, each sealed by its master key
+/// for its URL: `ensemble-worker login` and `ensemble-worker join` keep them.
 pub struct Tokens {
-    dir: RunnerDir,
+    dir: WorkerDir,
     tokens: BTreeMap<String, String>,
 }
 
 impl Tokens {
-    /// The tokens of this computer's runner.
+    /// The tokens of this computer's worker.
     pub fn load() -> Result<Tokens, String> {
         Tokens::load_from(&dir()?)
     }
 
-    /// The tokens of the runner in `dir`.
-    pub fn load_from(dir: &RunnerDir) -> Result<Tokens, String> {
+    /// The tokens of the worker in `dir`.
+    pub fn load_from(dir: &WorkerDir) -> Result<Tokens, String> {
         let sealed = core(&dir.core(), async |c| {
             rows(c, "SELECT url, sealed FROM hub_tokens", vec![]).await
         })?;
@@ -334,14 +334,14 @@ mod tests {
     use ensemble_core::workspace::testing::TempDir;
 
     #[test]
-    fn a_runners_settings_are_kept_with_its_pool_and_no_table_of_the_hub() {
+    fn a_workers_settings_are_kept_with_its_pool_and_no_table_of_the_hub() {
         let tmp = TempDir::new();
-        let dir = RunnerDir::new(tmp.0.join("runner"));
+        let dir = WorkerDir::new(tmp.0.join("worker"));
         let store = settings(&dir);
         assert_eq!(store.read().unwrap(), None);
-        let mut runner = RunnerSettings::starting("laptop", "~/ensemble");
-        runner.hub = Some("ws://127.0.0.1:7700".into());
-        runner.ann_pool.providers.insert(
+        let mut worker = WorkerSettings::starting("laptop", "~/ensemble");
+        worker.hub = Some("ws://127.0.0.1:7700".into());
+        worker.ann_pool.providers.insert(
             "local".into(),
             ProviderSetting::OpenAiCompatible {
                 base_url: "http://127.0.0.1:1/v1".into(),
@@ -350,7 +350,7 @@ mod tests {
                 max_concurrent: 2,
             },
         );
-        runner.ann_pool.add(
+        worker.ann_pool.add(
             "local",
             "small",
             ModelKind::Llm {
@@ -360,12 +360,12 @@ mod tests {
                 max_answer_tokens: Some(2048),
             },
         );
-        runner
+        worker
             .ann_pool
             .add("local", "e", ModelKind::Embedding { dimensions: 8 });
-        runner.ann_pool.model_mut("local", "small").unwrap().shared = true;
-        runner.ann_pool.model_mut("local", "e").unwrap().missing = true;
-        runner.harnesses.claude_code = Some(ensemble_config::CliHarness {
+        worker.ann_pool.model_mut("local", "small").unwrap().shared = true;
+        worker.ann_pool.model_mut("local", "e").unwrap().missing = true;
+        worker.harnesses.claude_code = Some(ensemble_config::CliHarness {
             missing: false,
             command: "claude".into(),
             max_seconds: 600,
@@ -377,16 +377,16 @@ mod tests {
                 abilities: None,
             }],
         });
-        runner.harnesses.builtin = Some(BuiltinHarness {
+        worker.harnesses.builtin = Some(BuiltinHarness {
             max_seconds: 900,
             max_steps: 30,
             max_concurrent: 1,
             max_tokens: 4000,
         });
         store
-            .write(&runner, &Change::by_this_computer("init"))
+            .write(&worker, &Change::by_this_computer("init"))
             .unwrap();
-        assert_eq!(store.read().unwrap(), Some(runner));
+        assert_eq!(store.read().unwrap(), Some(worker));
         let tables = ensemble_store::open(&dir.database(), "", async |c| {
             rows(
                 c,
@@ -398,7 +398,7 @@ mod tests {
         .unwrap();
         let tables: Vec<String> = tables.iter().filter_map(|r| text(&r[0])).collect();
         assert!(
-            tables.contains(&"runner_settings".to_string()),
+            tables.contains(&"worker_settings".to_string()),
             "{tables:?}"
         );
         assert!(
@@ -410,7 +410,7 @@ mod tests {
     #[test]
     fn a_hub_token_is_kept_sealed_per_hub() {
         let tmp = TempDir::new();
-        let dir = RunnerDir::new(tmp.0.join("runner"));
+        let dir = WorkerDir::new(tmp.0.join("worker"));
         let mut tokens = Tokens::load_from(&dir).unwrap();
         assert!(tokens.get("wss://hub.acme.com").is_none());
         tokens.set("wss://hub.acme.com/", "ens_abc");

@@ -1,7 +1,7 @@
 //! Tasks: tickets the calling agent, a person or the hub's inbox writes, that
-//! runners work through. A task is kept on the hub ([`crate::board`]), not on
-//! the computer that runs it, so any of the person's runners may run it, and another takes it over when that runner stops. What a run does as
-//! it goes, its log and its worktree, stays on the runner that runs it
+//! workers work through. A task is kept on the hub ([`crate::board`]), not on
+//! the computer that runs it, so any of the person's workers may run it, and another takes it over when that worker stops. What a run does as
+//! it goes, its log and its worktree, stays on the worker that runs it
 //! ([`crate::runs`]).
 //!
 //! A ticket says what to do: a `title`, the task itself, its
@@ -14,7 +14,7 @@
 //!
 //! A run that cannot go on without a decision ends its reply with
 //! `NEEDS INPUT: <question>`. The task waits until the question is answered;
-//! then it runs again with the questions and answers so far. A runner with no
+//! then it runs again with the questions and answers so far. A worker with no
 //! copy of the project, and no `repository` to clone it from, asks the same
 //! way where it is, and the answer becomes the task's `repository`.
 
@@ -25,7 +25,7 @@ pub const ASK_MARKER: &str = "NEEDS INPUT:";
 
 /// A task's gate: the command its work must pass, how long it may run, and
 /// how many runs the task gets to pass it. Only the task's
-/// account gives a task one, and it runs only on that account's runners.
+/// account gives a task one, and it runs only on that account's workers.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gate {
@@ -58,7 +58,7 @@ pub struct Ticket {
     pub files: Vec<String>,
     /// Tasks that must be done before this one starts.
     pub after: Vec<String>,
-    /// Where its project lives: a git URL or path a runner clones the
+    /// Where its project lives: a git URL or path a worker clones the
     /// project from when it has no copy of it.
     pub repository: Option<String>,
     /// A path inside the working directory where the task works, when that
@@ -231,28 +231,28 @@ impl Outcome {
     }
 }
 
-/// The `harness` of a worker that is a model alone.
+/// The `harness` of an assignment that is a model alone.
 pub use ensemble_agents::means::ALONE;
 
-/// A worker: a runner's harness and the model it drives, the model named as
-/// the runner tells the hub of it (`<provider>:<id>` of its pool, or one of
+/// An assignment: a worker's harness and the model it drives, the model named as
+/// the worker tells the hub of it (`<provider>:<id>` of its pool, or one of
 /// the harness's own by its id); or, its harness [`ALONE`], a model of the
-/// runner's pool alone.
+/// worker's pool alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
-pub struct Worker {
-    pub runner: String,
+pub struct Assignment {
+    pub worker: String,
     pub harness: String,
     pub model: String,
 }
 
-impl Worker {
+impl Assignment {
     /// `opencode on local:qwen3.5:9b on laptop`, or `local:qwen3.5:9b alone
     /// on laptop`.
     pub fn name(&self) -> String {
         if self.alone() {
-            format!("{} alone on {}", self.model, self.runner)
+            format!("{} alone on {}", self.model, self.worker)
         } else {
-            format!("{} on {} on {}", self.harness, self.model, self.runner)
+            format!("{} on {} on {}", self.harness, self.model, self.worker)
         }
     }
 
@@ -262,7 +262,7 @@ impl Worker {
     }
 }
 
-/// Where choosing a task's worker stands.
+/// Where choosing a task's assignment stands.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Pick {
@@ -271,11 +271,11 @@ pub enum Pick {
     Undecided { why: Option<String> },
     /// Chosen: it waits for one of its candidates to be free.
     Decided,
-    /// The decision models were not sure enough, or no worker fits: its
+    /// The decision models were not sure enough, or no assignment fits: its
     /// account chooses one (`task_choose`).
     NeedsChoice { why: String },
-    /// Offered to `worker`'s runner, which runs it on that worker.
-    Offered { worker: Worker },
+    /// Offered to `assignment`'s worker, which runs it on that assignment.
+    Offered { assignment: Assignment },
 }
 
 impl Default for Pick {
@@ -284,7 +284,7 @@ impl Default for Pick {
     }
 }
 
-/// What the decision models answered when they chose a task's worker.
+/// What the decision models answered when they chose a task's assignment.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Decision {
     pub at: String,
@@ -292,13 +292,13 @@ pub struct Decision {
     pub by: String,
     /// Each question asked first, with the answer taken.
     pub answers: Vec<Answered>,
-    /// Every worker it was asked about, most likely first.
+    /// Every assignment it was asked about, most likely first.
     pub ranked: Vec<Ranked>,
-    /// The workers that may take it, in the order it is offered to them.
-    pub candidates: Vec<Worker>,
-    /// The worker a person chose when the decision models were not sure:
+    /// The assignments that may take it, in the order it is offered to them.
+    pub candidates: Vec<Assignment>,
+    /// The assignment a person chose when the decision models were not sure:
     /// kept, to learn from.
-    pub picked_by_person: Option<Worker>,
+    pub picked_by_person: Option<Assignment>,
 }
 
 /// A question's answer.
@@ -313,19 +313,19 @@ pub struct Answered {
     pub probabilities: std::collections::BTreeMap<String, f64>,
 }
 
-/// A worker, and how likely the decision model found it the one.
+/// An assignment, and how likely the decision model found it the one.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Ranked {
-    pub worker: Worker,
+    pub assignment: Assignment,
     pub probability: f64,
 }
 
 /// A run of a task that did not end it, and how it ended: what the next
-/// choice of its worker is told.
+/// choice of its assignment is told.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Attempt {
     pub at: String,
-    pub worker: Worker,
+    pub assignment: Assignment,
     pub outcome: String,
 }
 
@@ -348,31 +348,31 @@ pub struct Task {
     pub status: Option<Status>,
     /// The question it waits on, while nobody has answered it.
     pub question: Option<String>,
-    /// The runner running it now.
+    /// The worker running it now.
     pub running_on: Option<String>,
-    /// The runner that was running it when it stopped unfinished; a runner runs
+    /// The worker that was running it when it stopped unfinished; a worker runs
     /// it again.
     pub interrupted_on: Option<String>,
-    /// The runner whose folder its work is in, which alone may go on with it.
+    /// The worker whose folder its work is in, which alone may go on with it.
     pub pinned_to: Option<String>,
-    /// The runners that gave it back, and why, such as that they cannot reach
+    /// The workers that gave it back, and why, such as that they cannot reach
     /// its repository. None of them takes it again until it is answered
     /// again.
     pub given_back: Vec<GivenBack>,
-    /// Every connected runner of its account that runs tasks gave it back: it
+    /// Every connected worker of its account that runs tasks gave it back: it
     /// waits for one that has not, or to be answered again.
     pub blocked: bool,
-    /// It was given to its account with a gate someone else wrote: no runner
+    /// It was given to its account with a gate someone else wrote: no worker
     /// takes it until its account confirms the gate, or changes it.
     pub gate_unconfirmed: bool,
     /// Who it was given by and to, oldest first.
     pub moves: Vec<Moved>,
-    /// Where choosing its worker stands.
+    /// Where choosing its assignment stands.
     pub pick: Pick,
     /// Counts the times its pick went back to undecided, so a decision
     /// made meanwhile is not kept.
     pub round: u64,
-    /// The last decision of its worker, when there was one.
+    /// The last decision of its assignment, when there was one.
     pub decision: Option<Decision>,
     /// Its runs that did not end it, oldest first.
     pub attempts: Vec<Attempt>,
@@ -390,10 +390,10 @@ pub struct Moved {
     pub was: String,
 }
 
-/// A runner that gave a task back, and why.
+/// A worker that gave a task back, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct GivenBack {
-    pub runner: String,
+    pub worker: String,
     pub why: String,
 }
 

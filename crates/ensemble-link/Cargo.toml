@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Ensemble's link between a runner and a hub: the WebSocket protocol, the runner's client and its tokens."
+description = "Ensemble's link between a worker and a hub: the WebSocket protocol, the worker's client and its tokens."
 
 [dependencies]
 ensemble-core.workspace = true

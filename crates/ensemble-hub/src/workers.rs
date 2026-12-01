@@ -1,11 +1,11 @@
-//! The runners connected to a hub server.
+//! The workers connected to a hub server.
 //!
-//! A runner is a connection that said `runner`: it has an owner (the account
+//! A worker is a connection that said `worker`: it has an owner (the account
 //! it signed in as), a name, and the harnesses it runs tasks on, each with the
-//! models it can drive; a runner with none runs no task. The hub keeps no
-//! runner when its connection is gone; runners are presence, not state. Who is
-//! connected, with its workers and how busy each harness and provider is, is
-//! what the hub's task picker chooses the worker of a task from
+//! models it can drive; a worker with none runs no task. The hub keeps no
+//! worker when its connection is gone; workers are presence, not state. Who is
+//! connected, with its assignments and how busy each harness and provider is, is
+//! what the hub's task picker chooses the assignment of a task from
 //! (`dispatch`), and says whether a task they gave back is blocked
 //! (`board`).
 //!
@@ -13,9 +13,9 @@
 //! whichever connection has them, and the connection's own task sends them.
 
 use crate::board::Present;
-use crate::dispatch::{RunnerNow, WorkerNow};
+use crate::dispatch::{AssignmentNow, WorkerNow};
 use ensemble_link::protocol::Event;
-use ensemble_tasks::tasks::{ALONE, Worker};
+use ensemble_tasks::tasks::{ALONE, Assignment};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -25,14 +25,14 @@ use tokio::sync::mpsc::{
     UnboundedReceiver as Receiver, UnboundedSender as Sender, unbounded_channel as channel,
 };
 
-/// One connected runner.
+/// One connected worker.
 #[derive(Debug, Clone)]
-struct Runner {
+struct Worker {
     owner: String,
     name: String,
     /// Its harnesses that may run, each `{harness, max_concurrent, models:
     /// [{model, provider, tier, context_window, tools, abilities}]}`: what the
-    /// hub may choose a worker of for a task.
+    /// hub may choose an assignment of for a task.
     harnesses: Vec<Value>,
     /// The LLMs of its pool that may answer a task alone, each `{model,
     /// provider, tier, context_window, tools, abilities}`.
@@ -44,23 +44,23 @@ struct Runner {
     busy: Value,
 }
 
-impl Runner {
+impl Worker {
     fn id(&self) -> String {
         format!("{}/{}", self.owner, self.name)
     }
 
-    /// A worker of it: `harness`, or [`ALONE`], and the model `m`, as it
+    /// An assignment of it: `harness`, or [`ALONE`], and the model `m`, as it
     /// said it.
-    fn worker(&self, harness: &str, m: &Value) -> Option<WorkerNow> {
+    fn assignment(&self, harness: &str, m: &Value) -> Option<AssignmentNow> {
         let (Some(model), Some(tier)) = (
             m["model"].as_str(),
             m["tier"].as_str().and_then(ensemble_config::Tier::parse),
         ) else {
             return None;
         };
-        Some(WorkerNow {
-            worker: Worker {
-                runner: self.name.clone(),
+        Some(AssignmentNow {
+            assignment: Assignment {
+                worker: self.name.clone(),
                 harness: harness.to_string(),
                 model: model.to_string(),
             },
@@ -73,8 +73,8 @@ impl Runner {
     }
 
     /// It as the task picker sees it.
-    fn now(&self) -> RunnerNow {
-        let mut workers = Vec::new();
+    fn now(&self) -> WorkerNow {
+        let mut assignments = Vec::new();
         let mut harness_limits = BTreeMap::new();
         for h in &self.harnesses {
             let Some(harness) = h["harness"].as_str() else {
@@ -84,16 +84,16 @@ impl Runner {
                 harness_limits.insert(harness.to_string(), n as u32);
             }
             for m in h["models"].as_array().into_iter().flatten() {
-                workers.extend(self.worker(harness, m));
+                assignments.extend(self.assignment(harness, m));
             }
         }
         for m in &self.alone {
-            workers.extend(self.worker(ALONE, m));
+            assignments.extend(self.assignment(ALONE, m));
         }
-        RunnerNow {
+        WorkerNow {
             owner: self.owner.clone(),
             name: self.name.clone(),
-            workers,
+            assignments,
             harness_limits,
             provider_limits: numbers(&self.providers),
             busy_harnesses: numbers(&self.busy["harnesses"]),
@@ -114,10 +114,10 @@ fn numbers(kept: &Value) -> BTreeMap<String, u32> {
 #[derive(Default)]
 struct Inner {
     outboxes: HashMap<u64, Sender<Event>>,
-    runners: HashMap<u64, Runner>,
+    workers: HashMap<u64, Worker>,
 }
 
-/// The connections of a hub server, and the runners among them.
+/// The connections of a hub server, and the workers among them.
 #[derive(Default)]
 pub(crate) struct Routes {
     inner: Mutex<Inner>,
@@ -137,20 +137,20 @@ impl Routes {
         (id, rx)
     }
 
-    /// A connection ended: its runner is gone.
+    /// A connection ended: its worker is gone.
     pub(crate) fn disconnect(&self, conn: u64) {
         let mut inner = self.lock();
         inner.outboxes.remove(&conn);
-        inner.runners.remove(&conn);
+        inner.workers.remove(&conn);
     }
 
-    /// Make `conn` a runner of `owner`, with what it says it runs on. Its name
+    /// Make `conn` a worker of `owner`, with what it says it runs on. Its name
     /// must not be taken by another connection of the same owner.
     pub(crate) fn register(&self, conn: u64, owner: &str, params: &Value) -> Result<Value, String> {
         let name = params["name"].as_str().unwrap_or("").trim().to_string();
-        if !ensemble_config::runner::valid_name(&name) {
+        if !ensemble_config::worker::valid_name(&name) {
             return Err(format!(
-                "runner: '{name}' is not a runner name: letters, digits, '-', '_' or '.'"
+                "worker: '{name}' is not a worker name: letters, digits, '-', '_' or '.'"
             ));
         }
         let harnesses: Vec<Value> = params["harnesses"]
@@ -162,7 +162,7 @@ impl Routes {
             .map(|a| a.iter().filter_map(model).collect())
             .unwrap_or_default();
         let providers = counts(&params["providers"]);
-        let runner = Runner {
+        let worker = Worker {
             owner: owner.to_string(),
             name,
             harnesses,
@@ -171,44 +171,44 @@ impl Routes {
             busy: json!({ "harnesses": {}, "providers": {} }),
         };
         let mut inner = self.lock();
-        let id = runner.id();
+        let id = worker.id();
         if inner
-            .runners
+            .workers
             .iter()
             .any(|(c, r)| *c != conn && r.id() == id)
         {
             return Err(format!(
-                "runner: {id} is connected already, from another process; give this one another name"
+                "worker: {id} is connected already, from another process; give this one another name"
             ));
         }
-        inner.runners.insert(conn, runner);
-        Ok(json!({ "runner": id }))
+        inner.workers.insert(conn, worker);
+        Ok(json!({ "worker": id }))
     }
 
-    /// How busy the runner on `conn` is now, as it says.
+    /// How busy the worker on `conn` is now, as it says.
     pub(crate) fn busy(&self, conn: u64, params: &Value) -> Result<Value, String> {
         let mut inner = self.lock();
-        let runner = inner
-            .runners
+        let worker = inner
+            .workers
             .get_mut(&conn)
-            .ok_or("runner_busy: this connection has not said it is a runner")?;
-        runner.busy = json!({
+            .ok_or("worker_busy: this connection has not said it is a worker")?;
+        worker.busy = json!({
             "harnesses": counts(&params["harnesses"]),
             "providers": counts(&params["providers"]),
         });
         Ok(json!({}))
     }
 
-    /// `user`'s runners, each with what it runs tasks on.
+    /// `user`'s workers, each with what it runs tasks on.
     pub(crate) fn listed(&self, user: &str) -> Value {
         let inner = self.lock();
-        let mut runners: Vec<Value> = inner
-            .runners
+        let mut workers: Vec<Value> = inner
+            .workers
             .values()
             .filter(|r| r.owner == user)
             .map(|r| {
                 json!({
-                    "runner": r.id(),
+                    "worker": r.id(),
                     "harnesses": r.harnesses,
                     "alone": r.alone,
                     "providers": r.providers,
@@ -216,33 +216,33 @@ impl Routes {
                 })
             })
             .collect();
-        runners.sort_by(|a, b| a["runner"].as_str().cmp(&b["runner"].as_str()));
-        json!({ "runners": runners })
+        workers.sort_by(|a, b| a["worker"].as_str().cmp(&b["worker"].as_str()));
+        json!({ "workers": workers })
     }
 
-    /// The runners connected now that may take `account`'s tasks: its own
-    /// that run tasks, by their names, each with its workers.
+    /// The workers connected now that may take `account`'s tasks: its own
+    /// that run tasks, by their names, each with its assignments.
     pub(crate) fn present(&self, account: &str) -> Vec<Present> {
         self.now()
             .into_iter()
-            .filter(|r| r.owner == account && !r.workers.is_empty())
+            .filter(|r| r.owner == account && !r.assignments.is_empty())
             .map(|r| Present {
-                workers: r.workers.into_iter().map(|w| w.worker).collect(),
+                assignments: r.assignments.into_iter().map(|w| w.assignment).collect(),
                 name: r.name,
             })
             .collect()
     }
 
-    /// Every runner connected now, with its workers and how busy it is, by
+    /// Every worker connected now, with its assignments and how busy it is, by
     /// its owner and name.
-    pub(crate) fn now(&self) -> Vec<RunnerNow> {
-        let mut all: Vec<RunnerNow> = self.lock().runners.values().map(Runner::now).collect();
+    pub(crate) fn now(&self) -> Vec<WorkerNow> {
+        let mut all: Vec<WorkerNow> = self.lock().workers.values().map(Worker::now).collect();
         all.sort_by(|a, b| (&a.owner, &a.name).cmp(&(&b.owner, &b.name)));
         all
     }
 }
 
-/// A harness as a runner said it, with only what the hub reads of it; none
+/// A harness as a worker said it, with only what the hub reads of it; none
 /// when it is not one.
 fn harness(h: &Value) -> Option<Value> {
     let models: Vec<Value> = h["models"].as_array()?.iter().filter_map(model).collect();
@@ -253,7 +253,7 @@ fn harness(h: &Value) -> Option<Value> {
     }))
 }
 
-/// A model as a runner said it, with only what the hub reads of it; none when
+/// A model as a worker said it, with only what the hub reads of it; none when
 /// it is not one.
 fn model(m: &Value) -> Option<Value> {
     Some(json!({
@@ -266,7 +266,7 @@ fn model(m: &Value) -> Option<Value> {
     }))
 }
 
-/// A map of names to counts as a runner said it, without what is not one.
+/// A map of names to counts as a worker said it, without what is not one.
 fn counts(said: &Value) -> Value {
     let counted: serde_json::Map<String, Value> = said
         .as_object()
@@ -285,7 +285,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::time::Duration;
 
-    /// What a runner on Claude Code and OpenCode says it runs on.
+    /// What a worker on Claude Code and OpenCode says it runs on.
     fn harnesses() -> Value {
         json!([
             {"harness": "claude-code", "max_concurrent": 1, "models": [
@@ -299,7 +299,7 @@ mod tests {
         ])
     }
 
-    /// What a runner whose pool has one LLM says may answer alone.
+    /// What a worker whose pool has one LLM says may answer alone.
     fn alone() -> Value {
         json!([
             {"model": "local:qwen3.5:9b", "provider": "local", "tier": "medium",
@@ -307,11 +307,11 @@ mod tests {
         ])
     }
 
-    /// A runner on Claude Code and OpenCode.
-    async fn runner(url: &str, token: &str, name: &str) -> Connection {
+    /// A worker on Claude Code and OpenCode.
+    async fn worker(url: &str, token: &str, name: &str) -> Connection {
         let mut link = Connection::open(url, token).await.unwrap();
         link.call(
-            RUNNER,
+            WORKER,
             json!({"name": name, "harnesses": harnesses(), "alone": alone(), "providers": {"local": 1}}),
         )
         .await
@@ -329,35 +329,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn every_runner_is_listed_to_its_owner_alone_with_what_it_runs_on() {
+    async fn every_worker_is_listed_to_its_owner_alone_with_what_it_runs_on() {
         let hub = start();
-        let _gpu = runner(&hub.url, &hub.root, "gpu-box").await;
+        let _gpu = worker(&hub.url, &hub.root, "gpu-box").await;
         let mut ana = open(&hub.url, &hub.ana).await;
-        let said = refused(&mut ana, RUNNER, json!({"name": "a b"})).await;
-        assert!(said.contains("not a runner name"), "{said}");
-        ana.call(RUNNER, json!({"name": "laptop", "harnesses": []}))
+        let said = refused(&mut ana, WORKER, json!({"name": "a b"})).await;
+        assert!(said.contains("not a worker name"), "{said}");
+        ana.call(WORKER, json!({"name": "laptop", "harnesses": []}))
             .await
             .unwrap();
-        let listed = ana.call(RUNNERS, json!({})).await.unwrap();
+        let listed = ana.call(WORKERS, json!({})).await.unwrap();
         assert_eq!(
-            listed["runners"].as_array().unwrap().len(),
+            listed["workers"].as_array().unwrap().len(),
             1,
             "root's works for root alone"
         );
-        assert_eq!(listed["runners"][0]["runner"], "ana/laptop");
-        assert_eq!(listed["runners"][0]["harnesses"], json!([]));
+        assert_eq!(listed["workers"][0]["worker"], "ana/laptop");
+        assert_eq!(listed["workers"][0]["harnesses"], json!([]));
         assert!(
             hub.server.routes.present("ana").is_empty(),
-            "a runner with no harness runs no task"
+            "a worker with no harness runs no task"
         );
         let mut root = open(&hub.url, &hub.root).await;
-        let listed = root.call(RUNNERS, json!({})).await.unwrap();
-        assert_eq!(listed["runners"][0]["runner"], "root/gpu-box");
-        assert_eq!(listed["runners"][0]["harnesses"], harnesses());
-        assert_eq!(listed["runners"][0]["alone"], alone());
+        let listed = root.call(WORKERS, json!({})).await.unwrap();
+        assert_eq!(listed["workers"][0]["worker"], "root/gpu-box");
+        assert_eq!(listed["workers"][0]["harnesses"], harnesses());
+        assert_eq!(listed["workers"][0]["alone"], alone());
         let now = hub.server.routes.now();
         let gpu = now.iter().find(|r| r.name == "gpu-box").unwrap();
-        let names: Vec<String> = gpu.workers.iter().map(|w| w.worker.name()).collect();
+        let names: Vec<String> = gpu
+            .assignments
+            .iter()
+            .map(|w| w.assignment.name())
+            .collect();
         assert_eq!(
             names,
             [
@@ -366,39 +370,39 @@ mod tests {
                 "local:qwen3.5:9b alone on gpu-box",
             ]
         );
-        assert_eq!(listed["runners"][0]["providers"], json!({"local": 1}));
+        assert_eq!(listed["workers"][0]["providers"], json!({"local": 1}));
         assert_eq!(
-            listed["runners"][0]["busy"],
+            listed["workers"][0]["busy"],
             json!({"harnesses": {}, "providers": {}})
         );
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_runner_says_how_busy_it_is_and_its_owner_sees_it() {
+    async fn a_worker_says_how_busy_it_is_and_its_owner_sees_it() {
         let hub = start();
-        let mut laptop = runner(&hub.url, &hub.ana, "laptop").await;
+        let mut laptop = worker(&hub.url, &hub.ana, "laptop").await;
         let busy = json!({"harnesses": {"opencode": 1}, "providers": {"local": 1}});
-        laptop.call(RUNNER_BUSY, busy.clone()).await.unwrap();
+        laptop.call(WORKER_BUSY, busy.clone()).await.unwrap();
         let mut ana = open(&hub.url, &hub.ana).await;
-        let listed = ana.call(RUNNERS, json!({})).await.unwrap();
-        assert_eq!(listed["runners"][0]["busy"], busy);
-        let said = refused(&mut ana, RUNNER_BUSY, busy).await;
-        assert!(said.contains("not said it is a runner"), "{said}");
+        let listed = ana.call(WORKERS, json!({})).await.unwrap();
+        assert_eq!(listed["workers"][0]["busy"], busy);
+        let said = refused(&mut ana, WORKER_BUSY, busy).await;
+        assert!(said.contains("not said it is a worker"), "{said}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_runners_name_is_taken_once_and_it_is_present_while_connected() {
+    async fn a_workers_name_is_taken_once_and_it_is_present_while_connected() {
         let hub = start();
-        let laptop = runner(&hub.url, &hub.ana, "laptop").await;
+        let laptop = worker(&hub.url, &hub.ana, "laptop").await;
         let mut again = open(&hub.url, &hub.ana).await;
-        let said = refused(&mut again, RUNNER, json!({"name": "laptop"})).await;
+        let said = refused(&mut again, WORKER, json!({"name": "laptop"})).await;
         assert!(said.contains("connected already"), "{said}");
         let present = hub.server.routes.present("ana");
         assert_eq!(present.len(), 1);
         assert_eq!(present[0].name, "laptop");
         assert!(hub.server.routes.present("root").is_empty());
-        // Another account's runner never takes ana's tasks.
-        let _gpu = runner(&hub.url, &hub.root, "gpu-box").await;
+        // Another account's worker never takes ana's tasks.
+        let _gpu = worker(&hub.url, &hub.root, "gpu-box").await;
         assert_eq!(hub.server.routes.present("ana").len(), 1);
         let mut laptop = laptop;
         laptop.close().await;
@@ -410,6 +414,6 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(10), gone)
             .await
-            .expect("a runner that went away is not present");
+            .expect("a worker that went away is not present");
     }
 }

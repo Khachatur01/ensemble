@@ -119,7 +119,7 @@ mod tests {
     fn ordinary_text_is_no_secret() {
         for text in [
             "We decided to use sk- prefixes for SKUs: sk-12.",
-            "the task-runner-for-everything-in-the-repository-and-more runs",
+            "the task-worker-for-everything-in-the-repository-and-more runs",
             "AKIA is the prefix AWS uses",
             "a mask-of-many-words-that-goes-on-and-on-and-on is not a key",
         ] {

@@ -1,4 +1,4 @@
-//! The settings of a hub and a runner: kept in each one's database as typed
+//! The settings of a hub and a worker: kept in each one's database as typed
 //! rows (`kept`), changed only through operations, and resolved here into
 //! what the process runs with, checked.
 //!
@@ -16,7 +16,7 @@
 //!
 //! Secrets are never settings. An API key is named by the *variable* that
 //! holds it (`api_key_env`), and the value is read from the environment, or
-//! from the keys the hub or the runner keeps, sealed in its database.
+//! from the keys the hub or the worker keeps, sealed in its database.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -205,7 +205,7 @@ mod harness;
 pub mod hub;
 pub mod kept;
 pub mod picker;
-pub mod runner;
+pub mod worker;
 
 pub use ann::{
     AnnPool, AnnPoolSetting, ModelKind, PoolModel, ProviderSetting, RelayAt, Tier, split_name,
@@ -220,7 +220,7 @@ pub use hub::{
     ModelsSetting, Modules, Permission, Recall, Registration, RegistrationSetting, Tasks,
 };
 pub use picker::{Effect, PickerAnswer, PickerQuestion, QuestionKind, TaskPickerSetting};
-pub use runner::{Runner, RunnerSettings};
+pub use worker::{Worker, WorkerSettings};
 
 #[cfg(test)]
 mod tests;

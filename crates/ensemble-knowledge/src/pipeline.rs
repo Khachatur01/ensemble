@@ -1032,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rebuild_asked_of_the_running_worker_is_made_there() {
+    fn a_rebuild_asked_of_the_running_distiller_is_made_there() {
         let tmp = TempDir::new();
         let server = model_server(&["small"], &[TWO_ITEMS, TWO_ITEMS]);
         let m = memory_on(&tmp, &server.url, "fail");

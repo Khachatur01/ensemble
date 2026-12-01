@@ -1,5 +1,5 @@
-//! The runner's command line: what each command takes, and the help it
-//! shows. Its commands are for this computer's runner: its settings, its
+//! The worker's command line: what each command takes, and the help it
+//! shows. Its commands are for this computer's worker: its settings, its
 //! ANN pool and its harnesses.
 
 use clap::{CommandFactory, Parser, Subcommand};
@@ -9,10 +9,10 @@ use std::path::PathBuf;
 
 const AFTER_HELP: &str = "\
 Files, in --config-dir (by default ~/.local/state/ensemble):
-  runner/core/      database.db (its settings, the keys of its providers and
+  worker/core/      database.db (its settings, the keys of its providers and
                     its hub tokens, sealed), master.key
-  runner/workdirs/  run logs and worktrees, per repository
-  runner/records.jsonl  every run: its harness, model, time and tokens
+  worker/workdirs/  run logs and worktrees, per repository
+  worker/records.jsonl  every run: its harness, model, time and tokens
 
 Its settings are kept in its core's database, and changed with `settings`,
 `provider`, `model`, `harness` and `login`; `settings show` shows them, `settings history`
@@ -20,12 +20,12 @@ who changed what. A key given to `provider add` or `provider key` is kept there,
 sealed by master.key: back up both. A key a secrets manager keeps is read from
 the environment, and named with `provider key --key-env`.";
 
-/// This computer's Ensemble runner: it runs the tasks of your hub on its
+/// This computer's Ensemble worker: it runs the tasks of your hub on its
 /// harnesses and the models of its ANN pool.
 #[derive(Debug, Parser)]
-#[command(name = "ensemble-runner", version, after_help = AFTER_HELP, max_term_width = 100)]
+#[command(name = "ensemble-worker", version, after_help = AFTER_HELP, max_term_width = 100)]
 pub struct Cli {
-    /// The folder everything is kept in, the runner in its runner/; by
+    /// The folder everything is kept in, the worker in its worker/; by
     /// default ~/.local/state/ensemble.
     #[arg(long, global = true, value_name = "DIR")]
     pub config_dir: Option<PathBuf>,
@@ -34,35 +34,35 @@ pub struct Cli {
 }
 
 /// The whole command line: the commands below, with those made from the
-/// runner's operations (`ensemble_ops::cli`).
-pub fn command<R>(runner: &Registry<R>) -> clap::Command {
+/// worker's operations (`ensemble_ops::cli`).
+pub fn command<R>(worker: &Registry<R>) -> clap::Command {
     let groups = [
         (
             "settings",
-            "The runner's settings, kept in its database: every one, who changed them, and each of them.",
+            "The worker's settings, kept in its database: every one, who changed them, and each of them.",
         ),
         (
             "provider",
-            "The providers of the runner's ANN pool, which its harnesses run on, and their keys.",
+            "The providers of the worker's ANN pool, which its harnesses run on, and their keys.",
         ),
         (
             "model",
-            "The models of the runner's ANN pool: which are on, what each is, and which it shares.",
+            "The models of the worker's ANN pool: which are on, what each is, and which it shares.",
         ),
         (
             "harness",
-            "The runner's harnesses, the programs that drive an LLM to work in a repository: which are found, which are on, and how long a run may take.",
+            "The worker's harnesses, the programs that drive an LLM to work in a repository: which are found, which are on, and how long a run may take.",
         ),
     ];
-    mount(Cli::command(), runner, &groups)
+    mount(Cli::command(), worker, &groups)
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Set this computer up: find the agent CLIs, write the runner if there is
+    /// Set this computer up: find the agent CLIs, write the worker if there is
     /// none, and say what it runs tasks on.
     Setup {
-        /// The runner's name; asked, or this computer's name.
+        /// The worker's name; asked, or this computer's name.
         #[arg(long)]
         name: Option<String>,
         /// The folder it works in, of git repositories; asked, or ~/ensemble.
@@ -72,7 +72,7 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Make the runner as `setup` does, asking nothing: named for this
+    /// Make the worker as `setup` does, asking nothing: named for this
     /// computer, working for you in ~/ensemble, offering nothing.
     Init {
         /// Make it anew when there is one.
@@ -83,13 +83,13 @@ pub enum Command {
         #[arg(long)]
         keep: bool,
     },
-    /// Run the runner until Ctrl-C or SIGTERM: it works on the tasks of the git
+    /// Run the worker until Ctrl-C or SIGTERM: it works on the tasks of the git
     /// repositories in its workspace. A computer runs one.
     Serve,
-    /// The runner: its name, its workspace, its hub, whether it runs, and what
+    /// The worker: its name, its workspace, its hub, whether it runs, and what
     /// it runs tasks on.
     Status,
-    /// Say what is wrong with the runner's harnesses and the models they run
+    /// Say what is wrong with the worker's harnesses and the models they run
     /// on, and how to fix each thing.
     Doctor,
     /// What each harness has done on each model: runs, failures, time, tokens.
@@ -100,10 +100,10 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Your runners connected to your hub, with their harnesses and models.
+    /// Your workers connected to your hub, with their harnesses and models.
     Peers,
-    /// Print a completion script for a shell, such as `ensemble-runner
-    /// completions zsh > ~/.zfunc/_ensemble-runner`.
+    /// Print a completion script for a shell, such as `ensemble-worker
+    /// completions zsh > ~/.zfunc/_ensemble-worker`.
     Completions {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
@@ -115,7 +115,7 @@ mod tests {
     use super::*;
 
     fn whole() -> clap::Command {
-        command(&crate::cmd::runner::operations())
+        command(&crate::cmd::worker::operations())
     }
 
     #[test]
@@ -125,17 +125,17 @@ mod tests {
 
     #[test]
     fn operations_are_commands_with_their_fields_as_arguments() {
-        let runner = crate::cmd::runner::operations();
+        let worker = crate::cmd::worker::operations();
         let matches = whole()
-            .try_get_matches_from(["ensemble-runner", "login", "wss://hub", "--user", "ana"])
+            .try_get_matches_from(["ensemble-worker", "login", "wss://hub", "--user", "ana"])
             .unwrap();
-        let (name, leaf) = ensemble_ops::cli::matched(&runner, &matches).unwrap();
+        let (name, leaf) = ensemble_ops::cli::matched(&worker, &matches).unwrap();
         assert_eq!(name, "login");
         assert_eq!(leaf.get_one::<String>("url").unwrap(), "wss://hub");
         // A secret is never an argument.
         assert!(
             whole()
-                .try_get_matches_from(["ensemble-runner", "login", "wss://hub", "--password", "x"])
+                .try_get_matches_from(["ensemble-worker", "login", "wss://hub", "--password", "x"])
                 .is_err()
         );
     }

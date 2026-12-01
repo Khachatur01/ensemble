@@ -1,4 +1,4 @@
-//! The settings of a hub or a runner, as its operations reach them: typed,
+//! The settings of a hub or a worker, as its operations reach them: typed,
 //! kept in its database by a [`Keep`] (`ensemble_store::kept`), each change
 //! checked before it is kept, and kept with who made it, by which operation,
 //! with what input: its audit log. Nothing edits them as text.
@@ -21,7 +21,7 @@ pub trait Keep<S>: Send + Sync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     /// Who made it: an account's name, or `local` for whoever runs the hub
-    /// or the runner on its computer.
+    /// or the worker on its computer.
     pub who: String,
     /// The operation, such as `backend.add`.
     pub operation: String,
@@ -64,7 +64,7 @@ impl Change {
     }
 }
 
-/// The settings of a hub or a runner, as its operations read and change them.
+/// The settings of a hub or a worker, as its operations read and change them.
 pub struct Kept<S> {
     store: Box<dyn Keep<S>>,
     /// What they are called in what is said, such as "the hub's settings".
@@ -148,7 +148,7 @@ impl<S: Clone> Kept<S> {
     }
 }
 
-/// A context with kept settings `S`: a hub's or a runner's.
+/// A context with kept settings `S`: a hub's or a worker's.
 pub trait WithKept<S> {
     fn kept(&self) -> Result<&Kept<S>, Error>;
 }

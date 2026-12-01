@@ -1,5 +1,5 @@
 //! The operations only the running hub answers, for an account, for
-//! itself: its tasks, its knowledge and the runners that work for it. Each
+//! itself: its tasks, its knowledge and the workers that work for it. Each
 //! is the link's request of the same kind, asked of the running hub
 //! ([`HubContext::ask`]), as MCP's tools are, so the link, MCP, the REST API
 //! and the web UI cannot differ.
@@ -11,14 +11,14 @@
 //! | `task.answer`, `task.gate`, `task.cancel` | `task_answer`, `task_gate`, `task_cancel` | `tasks` |
 //! | `task.reassign`, `task.confirm-gate` | `task_reassign`, `task_confirm_gate` | `tasks` |
 //! | `task.choose` | `task_choose` | `tasks` |
-//! | `runner.list` | `runners` | `tasks` |
+//! | `worker.list` | `workers` | `tasks` |
 //! | `knowledge.share` | `share` | `share` |
 //! | `knowledge.find` | `recall` | `recall` |
 
 use crate::accounts::HubContext;
 use ensemble_link::protocol::{
-    RECALL, RUNNERS, SHARE, TASK, TASK_ANSWER, TASK_CANCEL, TASK_CHOOSE, TASK_CONFIRM_GATE,
-    TASK_CREATE, TASK_GATE, TASK_PROJECTS, TASK_REASSIGN, TASKS,
+    RECALL, SHARE, TASK, TASK_ANSWER, TASK_CANCEL, TASK_CHOOSE, TASK_CONFIRM_GATE, TASK_CREATE,
+    TASK_GATE, TASK_PROJECTS, TASK_REASSIGN, TASKS, WORKERS,
 };
 use ensemble_ops::{Access, Caller, Error, Field, Kind, Operation, Spec, operation};
 use serde::Deserialize;
@@ -62,18 +62,18 @@ const REASSIGN: &[Field] = &[
     ID,
     Field::text(
         "to",
-        "The account to give it to: its runners take it, once it confirms the task's gate.",
+        "The account to give it to: its workers take it, once it confirms the task's gate.",
     )
     .required(),
 ];
 const CHOOSE: &[Field] = &[
     PROJECT,
     ID,
-    Field::text("runner", "The runner of yours to run it, connected now.").required(),
-    Field::text("harness", "The harness of that runner to run it on, such as claude-code.").required(),
+    Field::text("worker", "The worker of yours to run it, connected now.").required(),
+    Field::text("harness", "The harness of that worker to run it on, such as claude-code.").required(),
     Field::text(
         "model",
-        "The model that harness drives, as the runner names it, such as sonnet or local:qwen3.5:9b.",
+        "The model that harness drives, as the worker names it, such as sonnet or local:qwen3.5:9b.",
     )
     .required(),
 ];
@@ -136,7 +136,7 @@ struct OnTask {
 struct Choose {
     project: String,
     id: String,
-    runner: String,
+    worker: String,
     harness: String,
     model: String,
 }
@@ -269,7 +269,7 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "task.create",
-                summary: "Make a task for your runners.",
+                summary: "Make a task for your workers.",
                 access: SIGNED,
                 input: CREATE,
             },
@@ -340,7 +340,7 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "task.confirm-gate",
-                summary: "Confirm the gate of a task someone gave you, so your runners take it.",
+                summary: "Confirm the gate of a task someone gave you, so your workers take it.",
                 access: SIGNED,
                 input: ON_TASK,
             },
@@ -355,7 +355,7 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "task.reassign",
-                summary: "Give one of your tasks that is not running to another person, whose runners then take it.",
+                summary: "Give one of your tasks that is not running to another person, whose workers then take it.",
                 access: SIGNED,
                 input: REASSIGN,
             },
@@ -370,7 +370,7 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "task.choose",
-                summary: "Choose the worker of one of your tasks the decision models were not sure of: a runner of yours, and the harness and the model it runs it on.",
+                summary: "Choose the assignment of one of your tasks the decision models were not sure of: a worker of yours, and the harness and the model it runs it on.",
                 access: SIGNED,
                 input: CHOOSE,
             },
@@ -381,7 +381,7 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
                     json!({
                         "project": input.project,
                         "id": input.id,
-                        "worker": { "runner": input.runner, "harness": input.harness, "model": input.model },
+                        "assignment": { "worker": input.worker, "harness": input.harness, "model": input.model },
                     }),
                 )
             },
@@ -389,7 +389,7 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "task.cancel",
-                summary: "Cancel one of your tasks: before it starts, or its runner stops it.",
+                summary: "Cancel one of your tasks: before it starts, or its worker stops it.",
                 access: SIGNED,
                 input: ON_TASK,
             },
@@ -403,12 +403,12 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
         ),
         operation(
             Spec {
-                name: "runner.list",
-                summary: "The runners connected now that work for you, with the harnesses and models each runs tasks on.",
+                name: "worker.list",
+                summary: "The workers connected now that work for you, with the harnesses and models each runs tasks on.",
                 access: SIGNED,
                 input: &[],
             },
-            |c: &HubContext, caller: &Caller, _: Nothing| c.ask(caller, RUNNERS, json!({})),
+            |c: &HubContext, caller: &Caller, _: Nothing| c.ask(caller, WORKERS, json!({})),
         ),
         operation(
             Spec {

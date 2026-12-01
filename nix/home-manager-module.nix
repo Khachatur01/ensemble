@@ -1,7 +1,7 @@
-# The Home Manager module: this computer's runner, `ensemble-runner serve`,
+# The Home Manager module: this computer's worker, `ensemble-worker serve`,
 # for the person whose home it is, on Linux (a systemd user service) and on
-# macOS (a launchd agent). It only runs the runner: its settings, keys and
-# harnesses are made and changed with `ensemble-runner`, as on any platform.
+# macOS (a launchd agent). It only runs the worker: its settings, keys and
+# harnesses are made and changed with `ensemble-worker`, as on any platform.
 { self }:
 {
   config,
@@ -11,25 +11,25 @@
 }:
 let
   inherit (lib) mkEnableOption mkIf;
-  cfg = config.services.ensemble.runner;
-  runner = import ./runner.nix { inherit self lib; };
+  cfg = config.services.ensemble.worker;
+  worker = import ./worker.nix { inherit self lib; };
   path = lib.makeBinPath ([ cfg.package pkgs.git ] ++ cfg.extraPackages);
-  command = runner.command cfg;
+  command = worker.command cfg;
 in
 {
-  options.services.ensemble.runner = {
+  options.services.ensemble.worker = {
     enable = mkEnableOption ''
-      this computer's Ensemble runner, `ensemble-runner serve`: it works on the
+      this computer's Ensemble worker, `ensemble-worker serve`: it works on the
       tasks of its hub in the git repositories of its workspace
     '';
   }
-  // runner.options { inherit pkgs; };
+  // worker.options { inherit pkgs; };
 
   config = mkIf cfg.enable {
     home.packages = [ cfg.package ];
 
-    systemd.user.services.ensemble-runner = mkIf pkgs.stdenv.hostPlatform.isLinux {
-      Unit.Description = "Ensemble runner";
+    systemd.user.services.ensemble-worker = mkIf pkgs.stdenv.hostPlatform.isLinux {
+      Unit.Description = "Ensemble worker";
       Service = {
         ExecStart = lib.escapeShellArgs command;
         Environment = [ "PATH=${path}" ];
@@ -41,18 +41,18 @@ in
       Install.WantedBy = [ "default.target" ];
     };
 
-    launchd.agents.ensemble-runner = mkIf pkgs.stdenv.hostPlatform.isDarwin {
+    launchd.agents.ensemble-worker = mkIf pkgs.stdenv.hostPlatform.isDarwin {
       enable = true;
       config = {
         ProgramArguments = [
           "/bin/sh"
           "-c"
-          (runner.shellCommand cfg)
+          (worker.shellCommand cfg)
         ];
         EnvironmentVariables.PATH = "${path}:/usr/bin:/bin";
         KeepAlive = true;
         RunAtLoad = true;
-        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/ensemble-runner.log";
+        StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/ensemble-worker.log";
       };
     };
   };

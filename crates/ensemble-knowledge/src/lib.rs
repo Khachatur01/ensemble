@@ -37,7 +37,7 @@ pub mod vault;
 pub use pipeline::{PIPELINE_VERSION, Step};
 pub use vault::{Audience, Note, Processed, Pushed, Share, Vault, Visibility};
 
-/// How often the worker looks for new shares.
+/// How often the distiller looks for new shares.
 const POLL: Duration = Duration::from_secs(5);
 /// How long it waits before asking again when no model could be used.
 const RETRY: Duration = Duration::from_secs(60);
@@ -120,7 +120,7 @@ pub struct Memory {
     /// The agent CLI on the other end, once it has said its name.
     client: Mutex<Option<String>>,
     backends: RwLock<Arc<BTreeMap<String, LlmBackend>>>,
-    /// Where the hub serves the backends of runners it uses, when it does.
+    /// Where the hub serves the backends of workers it uses, when it does.
     relay: Option<RelayAt>,
     resolver: Resolver,
     /// The last failure to find notes by their meaning, said once.
@@ -163,7 +163,7 @@ impl Memory {
             Arc::new(hub.llm.backends(self.relay.as_ref()));
     }
 
-    /// This, using the backends of runners that `hub` names, served at
+    /// This, using the backends of workers that `hub` names, served at
     /// `relay`.
     pub fn with_relay(mut self, hub: &Hub, relay: RelayAt) -> Memory {
         self.backends = RwLock::new(Arc::new(hub.llm.backends(Some(&relay))));
@@ -275,7 +275,7 @@ impl Memory {
         Ok(run)
     }
 
-    fn lock(&self) -> Result<ensemble_core::lock::WorkerLock, String> {
+    fn lock(&self) -> Result<ensemble_core::lock::Lock, String> {
         let vault = self.vault();
         if !vault.exists() {
             return Err(format!(

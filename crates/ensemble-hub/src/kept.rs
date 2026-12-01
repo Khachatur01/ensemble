@@ -4,7 +4,7 @@
 //! the REST API and a web UI change them, and a deployment, such as the
 //! NixOS module, only runs the hub. The ANN pool, its keys, sealed by the
 //! `master.key` beside the database, and the audit log are kept as a
-//! runner's are ([`ensemble_store::kept`]).
+//! worker's are ([`ensemble_store::kept`]).
 //!
 //! A variable is looked for in the environment, then among the keys kept.
 
@@ -112,7 +112,7 @@ const PICKER: &str = "task_picker";
 
 /// Open the database of the hub's core in `dir`, with its tables, and run
 /// `work` on it: its settings, its accounts and their tokens, and what a
-/// runner's core keeps too.
+/// worker's core keeps too.
 pub fn core<T>(
     dir: &Path,
     work: impl AsyncFnOnce(&ensemble_store::Connection) -> Result<T, String>,
@@ -285,7 +285,10 @@ impl Keep<HubSettings> for HubStore {
                     }
                     Some(TaskPickerSetting {
                         decision_models: models.remove(PICKER).unwrap_or_default(),
-                        worker_min_confidence: real(min, "task_picker.worker_min_confidence")?,
+                        assignment_min_confidence: real(
+                            min,
+                            "task_picker.assignment_min_confidence",
+                        )?,
                         questions,
                     })
                 }
@@ -358,7 +361,7 @@ impl Keep<HubSettings> for HubStore {
                     intake_prompt,
                     s.task_picker
                         .as_ref()
-                        .map_or(Value::Null, |p| Value::Real(p.worker_min_confidence)),
+                        .map_or(Value::Null, |p| Value::Real(p.assignment_min_confidence)),
                     s.vault_remote.as_deref().map_or(Value::Null, txt),
                 ],
             ),
@@ -467,8 +470,8 @@ mod tests {
         );
         pool.providers.insert(
             "gpu".into(),
-            ProviderSetting::Runner {
-                runner: "kim/box".into(),
+            ProviderSetting::Worker {
+                worker: "kim/box".into(),
             },
         );
         let llm = |tier| ModelKind::Llm {
@@ -506,7 +509,7 @@ mod tests {
         hub.vault_remote = Some("git@git.example.org:ana/vault.git".into());
         hub.task_picker = Some(TaskPickerSetting {
             decision_models: vec![model("claude", "laya"), model("local", "jev")],
-            worker_min_confidence: 0.55,
+            assignment_min_confidence: 0.55,
             questions: ensemble_config::picker::template("basic").unwrap(),
         });
         hub.integrations.insert(

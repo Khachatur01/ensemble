@@ -4,8 +4,8 @@
 //!
 //! | Operation | Does |
 //! |---|---|
-//! | `tasks.picker.show` | the task picker: its decision models, the least confidence of the worker, its questions |
-//! | `tasks.picker.set` | the decision models, in order, and the least confidence of the worker; or none |
+//! | `tasks.picker.show` | the task picker: its decision models, the least confidence of the assignment, its questions |
+//! | `tasks.picker.set` | the decision models, in order, and the least confidence of the assignment; or none |
 //! | `tasks.picker.question` | add a question, or change the one of its name |
 //! | `tasks.picker.remove-question` | take a question out |
 //! | `tasks.picker.template` | replace the questions with a starting template |
@@ -35,12 +35,12 @@ const SET: &[Field] = &[
     .positional(),
     Field::text(
         "min_confidence",
-        "The least probability, from 0 to 1, the worker chosen must have, such as 0.6; less, and a person chooses. Needed the first time.",
+        "The least probability, from 0 to 1, the assignment chosen must have, such as 0.6; less, and a person chooses. Needed the first time.",
     ),
     Field::new(
         "off",
         Kind::Flag,
-        "No task picker: the hub gives no task to a runner.",
+        "No task picker: the hub gives no task to a worker.",
     ),
     Field::new(
         "no_check",
@@ -67,7 +67,7 @@ const QUESTION: &[Field] = &[
     .required(),
     Field::text(
         "min_confidence",
-        "The least probability, from 0 to 1, its answer must have, such as 0.6; less, and a person chooses the worker.",
+        "The least probability, from 0 to 1, its answer must have, such as 0.6; less, and a person chooses the assignment.",
     )
     .required(),
     Field::text(
@@ -77,7 +77,7 @@ const QUESTION: &[Field] = &[
     Field::new(
         "effects",
         Kind::List,
-        "What an answer means for the worker, each <answer>:<effect>: min_tier=<small|medium|strong>, min_context=<tokens>, needs_tools, prefer=<harness or model>, avoid=<harness or model>, model_alone (a model alone answers it, with no harness); such as hard:min_tier=strong.",
+        "What an answer means for the assignment, each <answer>:<effect>: min_tier=<small|medium|strong>, min_context=<tokens>, needs_tools, prefer=<harness or model>, avoid=<harness or model>, model_alone (a model alone answers it, with no harness); such as hard:min_tier=strong.",
     ),
 ];
 const NAMED: &[Field] = &[QUESTION_NAME];
@@ -136,7 +136,7 @@ pub fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "tasks.picker.set",
-                summary: "Choose the decision models that choose who works on each task, in order, and how sure of the worker they must be; or none, and no task is given to a runner.",
+                summary: "Choose the decision models that choose who works on each task, in order, and how sure of the assignment they must be; or none, and no task is given to a worker.",
                 access: ADMIN,
                 input: SET,
             },
@@ -148,7 +148,7 @@ pub fn operations() -> Vec<Operation<HubContext>> {
         operation(
             Spec {
                 name: "tasks.picker.question",
-                summary: "Add a question the decision models are asked of each task before they choose its worker, or change the one of its name.",
+                summary: "Add a question the decision models are asked of each task before they choose its assignment, or change the one of its name.",
                 access: ADMIN,
                 input: QUESTION,
             },
@@ -248,7 +248,7 @@ fn set(c: &HubContext, input: Set, change: Change) -> Result<Value, Error> {
         return edit(
             c,
             change,
-            "there is no task picker: the hub gives no task to a runner".into(),
+            "there is no task picker: the hub gives no task to a worker".into(),
             |s| {
                 s.task_picker = None;
                 Ok(())
@@ -278,7 +278,7 @@ fn set(c: &HubContext, input: Set, change: Change) -> Result<Value, Error> {
                 p.decision_models = models;
             }
             if let Some(m) = min {
-                p.worker_min_confidence = m;
+                p.assignment_min_confidence = m;
             }
             p
         }
@@ -288,13 +288,13 @@ fn set(c: &HubContext, input: Set, change: Change) -> Result<Value, Error> {
             }
             let Some(m) = min else {
                 return Err(Error::invalid(
-                    "say how sure of the worker the decision models must be, from 0 to 1, such as 0.6",
+                    "say how sure of the assignment the decision models must be, from 0 to 1, such as 0.6",
                 )
                 .on("min_confidence"));
             };
             TaskPickerSetting {
                 decision_models: models,
-                worker_min_confidence: m,
+                assignment_min_confidence: m,
                 questions: Vec::new(),
             }
         }
@@ -305,14 +305,14 @@ fn set(c: &HubContext, input: Set, change: Change) -> Result<Value, Error> {
         .map(|m| format!("{}:{}", m.provider, m.model))
         .collect();
     let said = format!(
-        "{} {} who works on each task, sure of the worker at least {}",
+        "{} {} who works on each task, sure of the assignment at least {}",
         names.join(", then "),
         if names.len() == 1 {
             "chooses"
         } else {
             "choose"
         },
-        picker.worker_min_confidence
+        picker.assignment_min_confidence
     );
     edit(c, change, said, |s| {
         s.task_picker = Some(picker.clone());
@@ -419,7 +419,7 @@ fn show(c: &HubContext) -> Result<Value, Error> {
     let Some(picker) = c.kept()?.read()?.task_picker else {
         return Ok(json!({
             "picker": null,
-            "said": "There is no task picker: the hub gives no task to a runner. `picker set <provider>:<model> --min-confidence 0.6` chooses its decision models.",
+            "said": "There is no task picker: the hub gives no task to a worker. `picker set <provider>:<model> --min-confidence 0.6` chooses its decision models.",
         }));
     };
     let mut said = vec![format!(
@@ -432,11 +432,13 @@ fn show(c: &HubContext) -> Result<Value, Error> {
             .join(", ")
     )];
     said.push(format!(
-        "The worker chosen is at least {} likely.",
-        picker.worker_min_confidence
+        "The assignment chosen is at least {} likely.",
+        picker.assignment_min_confidence
     ));
     if picker.questions.is_empty() {
-        said.push("No question is asked first: the worker is chosen from the task alone.".into());
+        said.push(
+            "No question is asked first: the assignment is chosen from the task alone.".into(),
+        );
     }
     for q in &picker.questions {
         said.push(format!(

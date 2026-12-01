@@ -1,11 +1,11 @@
-//! `ensemble-hub serve`: the hub as a server for a team. Each member's runner
+//! `ensemble-hub serve`: the hub as a server for a team. Each member's worker
 //! opens a WebSocket, saying the link protocol it speaks and signed in with
-//! its token, and asks for what its role allows; a runner without a token
+//! its token, and asks for what its role allows; a worker without a token
 //! may only sign in, with a password or a join code, for one. The hub's MCP
 //! asks the same way for a client agent. Shares go into the organization
 //! vault under the signed-in user's name, never a name the client sends.
 //!
-//! The one port serves every module over HTTP: the runners' link at
+//! The one port serves every module over HTTP: the workers' link at
 //! `/link` and their relay sockets at `/relay`, both WebSockets; MCP at
 //! `/mcp` (`mcp`); and the REST API under `/api/v1/` (`api`).
 //!
@@ -17,14 +17,14 @@ use crate::accounts::HubContext;
 use crate::board::{Asker, TaskService};
 use crate::calls::Calls;
 use crate::http::{self, Replay};
-use crate::runners::Routes;
 use crate::users::Users;
+use crate::workers::Routes;
 use ensemble_config::Permission;
 use ensemble_core::runtime::{self, blocking};
 use ensemble_knowledge::Memory;
 use ensemble_link::protocol::{
-    Event, HELLO, JOIN, LOGIN, PATH as LINK, RECALL, RUNNER, RUNNER_BUSY, RUNNERS, Reply, Request,
-    SHARE, TASK_METHODS, VERSION, VERSION_HEADER,
+    Event, HELLO, JOIN, LOGIN, PATH as LINK, RECALL, Reply, Request, SHARE, TASK_METHODS, VERSION,
+    VERSION_HEADER, WORKER, WORKER_BUSY, WORKERS,
 };
 use ensemble_ops::Caller;
 use futures_util::SinkExt;
@@ -44,7 +44,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 /// How long a connection may take to send its request's head.
 const HEAD_WAIT: Duration = Duration::from_secs(10);
 
-/// The sending half of a runner's link.
+/// The sending half of a worker's link.
 type Sender = SplitSink<WebSocketStream<http::Replay<TcpStream>>, Message>;
 
 /// A hub server: its knowledge, its roles, how people join, and where its
@@ -57,9 +57,9 @@ pub struct Server<'a> {
     pub(crate) operations: ensemble_ops::Registry<HubContext>,
     /// The tasks it keeps for its accounts.
     pub(crate) tasks: Option<&'a dyn TaskService>,
-    /// The connected runners.
+    /// The connected workers.
     pub(crate) routes: Routes,
-    /// The runners' relay sockets, and the model calls between them.
+    /// The workers' relay sockets, and the model calls between them.
     pub(crate) calls: Arc<Calls>,
 }
 
@@ -121,7 +121,7 @@ impl<'a> Server<'a> {
         self
     }
 
-    /// Accept runners on `listener` until `stop` is set, each connection a task
+    /// Accept workers on `listener` until `stop` is set, each connection a task
     /// of its own. `say` gets one line per connection and per request, never
     /// what was shared. The server lives as long as the process, so it is
     /// borrowed for good.
@@ -194,7 +194,7 @@ impl<'a> Server<'a> {
         // The handshake callback's error type is tungstenite's own response.
         #[allow(clippy::result_large_err)]
         let signed_in = |req: &Upgrade, resp: Response| {
-            // A runner of another version would be misread: refused first.
+            // A worker of another version would be misread: refused first.
             let version = req
                 .headers()
                 .get(VERSION_HEADER)
@@ -225,7 +225,7 @@ impl<'a> Server<'a> {
         }
         let who = session
             .as_ref()
-            .map_or("a runner signing in", |s| s.user.as_str())
+            .map_or("a worker signing in", |s| s.user.as_str())
             .to_string();
         say(&format!("{who} connected"));
         let (conn, outbox) = self.routes.connect();
@@ -247,7 +247,7 @@ impl<'a> Server<'a> {
         ended
     }
 
-    /// Serve one runner's link until it closes or `stop` is set: as the
+    /// Serve one worker's link until it closes or `stop` is set: as the
     /// account it signed in as, or, without a token, for signing in alone.
     #[allow(clippy::too_many_arguments)]
     async fn link(
@@ -287,10 +287,10 @@ impl<'a> Server<'a> {
             };
             let reply = match serde_json::from_str::<Request>(&text) {
                 Ok(req) => {
-                    // The tasks a runner looks at every few seconds would
+                    // The tasks a worker looks at every few seconds would
                     // drown the rest.
                     if !TASK_METHODS.contains(&req.method.as_str()) {
-                        let who = session.map_or("a runner signing in", |s| s.user.as_str());
+                        let who = session.map_or("a worker signing in", |s| s.user.as_str());
                         say(&format!("{who}: {}", req.method));
                     }
                     blocking(|| match session {
@@ -304,7 +304,7 @@ impl<'a> Server<'a> {
         }
     }
 
-    /// Serve one runner's relay socket until it closes or `stop` is set: what
+    /// Serve one worker's relay socket until it closes or `stop` is set: what
     /// it shares, the calls it serves, and those it makes, as the account it
     /// signed in as (`calls`).
     async fn relay(
@@ -348,7 +348,7 @@ impl<'a> Server<'a> {
             return Ok(());
         }
         let connected = self.calls.connect(&session.user, &offer);
-        let (socket, runner, mut outbox) = match connected {
+        let (socket, worker, mut outbox) = match connected {
             Ok(c) => c,
             Err(e) => {
                 say(&format!("{}: {e}", session.user));
@@ -362,7 +362,7 @@ impl<'a> Server<'a> {
             .flat_map(|(provider, s)| s.models.iter().map(move |m| format!("{provider}:{}", m.id)))
             .collect();
         say(&format!(
-            "{runner} relays, sharing {}",
+            "{worker} relays, sharing {}",
             if shared.is_empty() {
                 "nothing".to_string()
             } else {
@@ -373,7 +373,7 @@ impl<'a> Server<'a> {
             name: session.user.clone(),
         };
         let mut ended = sender
-            .send(Message::text(json!({ "runner": runner }).to_string()))
+            .send(Message::text(json!({ "worker": worker }).to_string()))
             .await
             .map_err(|e| e.to_string());
         while ended.is_ok() {
@@ -394,7 +394,7 @@ impl<'a> Server<'a> {
             }
         }
         self.calls.disconnect(socket);
-        say(&format!("{runner} stopped relaying"));
+        say(&format!("{worker} stopped relaying"));
         let _ = sender.close().await;
         ended
     }
@@ -537,9 +537,9 @@ impl<'a> Server<'a> {
                     None => Err("this hub keeps no tasks".into()),
                 })
             }
-            RUNNER => self.routes.register(conn, user, &req.params),
-            RUNNER_BUSY => self.routes.busy(conn, &req.params),
-            RUNNERS => Ok(self.with_shared(self.routes.listed(user))),
+            WORKER => self.routes.register(conn, user, &req.params),
+            WORKER_BUSY => self.routes.busy(conn, &req.params),
+            WORKERS => Ok(self.with_shared(self.routes.listed(user))),
             other => Err(format!("no method `{other}`")),
         };
         match result {
@@ -550,14 +550,14 @@ impl<'a> Server<'a> {
 }
 
 impl Server<'_> {
-    /// `listed`, the account's runners, each with the models it shares now,
+    /// `listed`, the account's workers, each with the models it shares now,
     /// `[{provider, id, kind}]`, as its relay socket offered them.
     fn with_shared(&self, mut listed: Value) -> Value {
         let offered = self.calls.offered();
-        for r in listed["runners"].as_array_mut().into_iter().flatten() {
+        for r in listed["workers"].as_array_mut().into_iter().flatten() {
             let models: Vec<Value> = offered
                 .iter()
-                .filter(|o| r["runner"] == o.runner.as_str())
+                .filter(|o| r["worker"] == o.worker.as_str())
                 .flat_map(|o| {
                     o.models
                         .iter()
@@ -570,7 +570,7 @@ impl Server<'_> {
     }
 
     /// Pass a task method to `tasks`, asked by the account `user`, with who
-    /// is connected now: the runners that may take its tasks; and who may be
+    /// is connected now: the workers that may take its tasks; and who may be
     /// given a task, as the accounts are now.
     fn ask_tasks(
         &self,
@@ -579,7 +579,7 @@ impl Server<'_> {
         method: &str,
         params: &Value,
     ) -> Result<Value, String> {
-        let runners = |account: &str| self.routes.present(account);
+        let workers = |account: &str| self.routes.present(account);
         let accounts = |account: &str| -> Result<(), String> {
             let users = self.users()?;
             let user = users
@@ -600,7 +600,7 @@ impl Server<'_> {
         };
         let asker = Asker {
             user,
-            runners: &runners,
+            workers: &workers,
             accounts: &accounts,
         };
         tasks.handle(&asker, method, params)
@@ -618,13 +618,13 @@ fn refused() -> ErrorResponse {
 /// The refusal of a WebSocket at a path that is neither the link nor the relay.
 fn nowhere(path: &str) -> ErrorResponse {
     let mut resp = ErrorResponse::new(Some(format!(
-        "no WebSocket at {path}: a runner's link is at {LINK}"
+        "no WebSocket at {path}: a worker's link is at {LINK}"
     )));
     *resp.status_mut() = tungstenite::http::StatusCode::NOT_FOUND;
     resp
 }
 
-/// The refusal of a runner that speaks `version` of the link, or named none:
+/// The refusal of a worker that speaks `version` of the link, or named none:
 /// both versions, and what to update.
 fn outdated(version: Option<u32>) -> ErrorResponse {
     let mut resp = ErrorResponse::new(Some(ensemble_link::protocol::mismatch(VERSION, version)));
@@ -635,7 +635,7 @@ fn outdated(version: Option<u32>) -> ErrorResponse {
     resp
 }
 
-/// Tell the runner something unasked.
+/// Tell the worker something unasked.
 async fn push(sender: &mut Sender, event: &Event) -> Result<(), String> {
     let json = serde_json::to_string(event).map_err(|e| e.to_string())?;
     sender
@@ -851,7 +851,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_runner_with_a_token_that_is_not_valid_is_refused() {
+    fn a_worker_with_a_token_that_is_not_valid_is_refused() {
         let hub = start();
         for token in ["ens_wrong", ""] {
             match connect(&hub.url, Some(token)) {
@@ -865,7 +865,7 @@ pub(crate) mod tests {
     fn a_link_without_a_token_may_only_sign_in() {
         let hub = start();
         let mut ws = connect(&hub.url, None).unwrap();
-        for (id, method) in [(1, HELLO), (2, RECALL), (3, RUNNERS)] {
+        for (id, method) in [(1, HELLO), (2, RECALL), (3, WORKERS)] {
             let err = ask(&mut ws, id, method, json!({"query": "deploy"}))
                 .error
                 .unwrap();
@@ -881,15 +881,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_runner_of_another_protocol_version_is_told_what_to_update() {
+    fn a_worker_of_another_protocol_version_is_told_what_to_update() {
         let hub = start();
         let newer = (VERSION + 1).to_string();
         let older = (VERSION - 1).to_string();
         for (version, update) in [
             (Some(newer.as_str()), "update ensemble-hub"),
-            (Some(older.as_str()), "update ensemble-runner"),
-            (None, "named none: update ensemble-runner"),
-            (Some("one"), "named none: update ensemble-runner"),
+            (Some(older.as_str()), "update ensemble-worker"),
+            (None, "named none: update ensemble-worker"),
+            (Some("one"), "named none: update ensemble-worker"),
         ] {
             // Refused before the token is looked at.
             match connect_as(&hub.url, Some(&hub.ana), version) {
@@ -909,10 +909,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_link_is_at_its_path_alone_and_an_old_runner_elsewhere_is_told_to_update() {
+    fn the_link_is_at_its_path_alone_and_an_old_worker_elsewhere_is_told_to_update() {
         let hub = start();
         let older = (VERSION - 1).to_string();
-        // A runner of before the link had its path opens it at the root.
+        // A worker of before the link had its path opens it at the root.
         match connect_at(&hub.url, Some(&hub.ana), Some(&older)) {
             Err(tungstenite::Error::Http(resp)) => assert_eq!(resp.status(), 426),
             other => panic!("{:?}", other.map(|_| ())),
@@ -924,7 +924,7 @@ pub(crate) mod tests {
                 Err(tungstenite::Error::Http(resp)) => {
                     assert_eq!(resp.status(), 404);
                     let said = String::from_utf8(resp.body().clone().unwrap()).unwrap();
-                    assert!(said.contains("a runner's link is at /link"), "{said}");
+                    assert!(said.contains("a worker's link is at /link"), "{said}");
                 }
                 other => panic!("{path}: {:?}", other.map(|_| ())),
             }

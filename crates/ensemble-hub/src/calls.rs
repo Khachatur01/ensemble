@@ -1,15 +1,15 @@
 //! Model calls relayed through the hub (`ensemble_link::relay`): between
-//! runners, and from the hub to runners. A runner's relay socket says which
+//! workers, and from the hub to workers. A worker's relay socket says which
 //! models of which of its providers it shares, and how many calls each provider
 //! takes at once; a call to one goes to that socket, and its answer back to
 //! whoever made it, the hub renumbering each call between the two.
 //!
-//! Who may call a runner's models: its owner's other runners, and the hub. A
+//! Who may call a worker's models: its owner's other workers, and the hub. A
 //! call waits for a free place among its provider's `max_concurrent` for up
 //! to [`BUSY_WAIT`], then is answered busy, and the caller tries the next
 //! model of its list. A call that names no provider asks which models the
-//! runner shares, and the hub answers it itself. The hub never learns a
-//! provider's address or key: the runner calls its own.
+//! worker shares, and the hub answers it itself. The hub never learns a
+//! provider's address or key: the worker calls its own.
 
 use ensemble_link::relay::{
     BUSY_WAIT, Frame, Offer, Open, SharedModel, UNAVAILABLE, body_frames, models_answer,
@@ -25,11 +25,11 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 pub(crate) enum Caller {
     /// The hub, for its own work, such as distilling.
     Hub,
-    /// A runner of the account `name`.
+    /// A worker of the account `name`.
     Account { name: String },
 }
 
-/// A connected relay socket, and what its runner shares.
+/// A connected relay socket, and what its worker shares.
 struct Sharer {
     owner: String,
     name: String,
@@ -39,7 +39,7 @@ struct Sharer {
     outbox: UnboundedSender<Frame>,
 }
 
-/// A provider a runner shares models of.
+/// A provider a worker shares models of.
 struct Provider {
     max_calls: u32,
     models: Vec<SharedModel>,
@@ -61,21 +61,21 @@ impl Sharer {
     }
 }
 
-/// Where the answer of a call a runner serves goes.
+/// Where the answer of a call a worker serves goes.
 struct Route {
     /// The socket that serves it.
     server: u64,
     answer: UnboundedSender<Frame>,
     /// The caller's number for the call.
     as_call: u64,
-    /// Its place among the serving runner's calls, given back as it ends.
+    /// Its place among the serving worker's calls, given back as it ends.
     _place: OwnedSemaphorePermit,
 }
 
 #[derive(Default)]
 struct Inner {
     sockets: HashMap<u64, Sharer>,
-    /// The calls runners serve, by the hub's number for each.
+    /// The calls workers serve, by the hub's number for each.
     served: HashMap<u64, Route>,
     /// Where the request of each call a socket makes goes, by the socket and
     /// its number for the call, until the request has ended.
@@ -89,10 +89,10 @@ pub struct Calls {
     next: AtomicU64,
 }
 
-/// A provider a runner shares models of, as the hub lists it.
+/// A provider a worker shares models of, as the hub lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Offered {
-    pub(crate) runner: String,
+    pub(crate) worker: String,
     pub(crate) provider: String,
     pub(crate) max_calls: u32,
     pub(crate) models: Vec<SharedModel>,
@@ -108,7 +108,7 @@ impl Calls {
     }
 
     /// A relay socket of `owner`'s that offered `offer`: its number, its
-    /// runner as the hub knows it, and what is to be sent on it; or why it
+    /// worker as the hub knows it, and what is to be sent on it; or why it
     /// is refused.
     pub(crate) fn connect(
         &self,
@@ -116,15 +116,15 @@ impl Calls {
         offer: &Offer,
     ) -> Result<(u64, String, UnboundedReceiver<Frame>), String> {
         let name = offer.name.trim().to_string();
-        if !ensemble_config::runner::valid_name(&name) {
+        if !ensemble_config::worker::valid_name(&name) {
             return Err(format!(
-                "relay: '{name}' is not a runner name: letters, digits, '-', '_' or '.'"
+                "relay: '{name}' is not a worker name: letters, digits, '-', '_' or '.'"
             ));
         }
         if let Some(bad) = offer
             .providers
             .keys()
-            .find(|s| !ensemble_config::runner::valid_name(s))
+            .find(|s| !ensemble_config::worker::valid_name(s))
         {
             return Err(format!("relay: '{bad}' is not a provider's name"));
         }
@@ -181,13 +181,13 @@ impl Calls {
             let _ = route.answer.send(Frame::error(
                 route.as_call,
                 UNAVAILABLE,
-                format!("runner {} went away before it answered", gone.id()),
+                format!("worker {} went away before it answered", gone.id()),
             ));
         }
         inner.made.retain(|(s, _), _| *s != socket);
     }
 
-    /// Every provider the connected runners share models of, by runner.
+    /// Every provider the connected workers share models of, by worker.
     pub(crate) fn offered(&self) -> Vec<Offered> {
         let inner = self.lock();
         let mut out: Vec<Offered> = inner
@@ -195,18 +195,18 @@ impl Calls {
             .values()
             .flat_map(|s| {
                 s.providers.iter().map(|(name, provider)| Offered {
-                    runner: s.id(),
+                    worker: s.id(),
                     provider: name.clone(),
                     max_calls: provider.max_calls,
                     models: provider.models.clone(),
                 })
             })
             .collect();
-        out.sort_by(|a, b| (&a.runner, &a.provider).cmp(&(&b.runner, &b.provider)));
+        out.sort_by(|a, b| (&a.worker, &a.provider).cmp(&(&b.worker, &b.provider)));
         out
     }
 
-    /// A frame that came on socket `socket`, whose runner is `caller`'s: the
+    /// A frame that came on socket `socket`, whose worker is `caller`'s: the
     /// start or more of a call it makes, or the answer to one it serves.
     pub(crate) fn frame(self: &Arc<Self>, socket: u64, caller: &Caller, frame: Frame) {
         if frame.to_server() {
@@ -241,7 +241,7 @@ impl Calls {
         let ends = frame.ends_answer();
         let gone = route.answer.send(frame.renumbered(route.as_call)).is_err();
         if gone && let Some(server) = inner.sockets.get(&socket) {
-            // Whoever asked went away: the runner may stop.
+            // Whoever asked went away: the worker may stop.
             let _ = server.outbox.send(Frame::Cancel { call });
         }
         if gone || ends {
@@ -267,7 +267,7 @@ impl Calls {
     }
 
     /// Carry one call of `caller`'s, which numbers it `as_call`: find the
-    /// runner that serves it, wait for a place there, then pass its request
+    /// worker that serves it, wait for a place there, then pass its request
     /// on as it comes. Its answer comes back through [`Calls::frame`].
     async fn call(
         self: Arc<Self>,
@@ -285,7 +285,7 @@ impl Calls {
             inner
                 .sockets
                 .iter()
-                .find(|(_, s)| s.id() == open.runner)
+                .find(|(_, s)| s.id() == open.worker)
                 .map(|(socket, s)| {
                     let names: Vec<String> = s
                         .providers
@@ -302,11 +302,11 @@ impl Calls {
                 })
         };
         let (server, places) = match found {
-            None => return refuse(format!("runner {} is not connected", open.runner)),
+            None => return refuse(format!("worker {} is not connected", open.worker)),
             Some((_, false, ..)) => {
                 return refuse(format!(
-                    "runner {} does not share its models with you: only with its owner's runners and the hub",
-                    open.runner
+                    "worker {} does not share its models with you: only with its owner's workers and the hub",
+                    open.worker
                 ));
             }
             // Which models it shares: the hub knows.
@@ -330,18 +330,18 @@ impl Calls {
             }
             Some((_, true, _, None)) => {
                 return refuse(format!(
-                    "runner {} shares no model of a provider '{}'",
-                    open.runner, open.provider
+                    "worker {} shares no model of a provider '{}'",
+                    open.worker, open.provider
                 ));
             }
             Some((server, true, _, Some((places, max)))) => {
                 match tokio::time::timeout(BUSY_WAIT, places.acquire_owned()).await {
                     Ok(Ok(place)) => (server, place),
-                    Ok(Err(_)) => return refuse(format!("runner {} went away", open.runner)),
+                    Ok(Err(_)) => return refuse(format!("worker {} went away", open.worker)),
                     Err(_) => {
                         return refuse(format!(
-                            "runner {} is busy: its provider '{}' takes {max} call(s) at once, and none ended within {}s",
-                            open.runner,
+                            "worker {} is busy: its provider '{}' takes {max} call(s) at once, and none ended within {}s",
+                            open.worker,
                             open.provider,
                             BUSY_WAIT.as_secs()
                         ));
@@ -354,7 +354,7 @@ impl Calls {
             let mut inner = self.lock();
             let Some(outbox) = inner.sockets.get(&server).map(|s| s.outbox.clone()) else {
                 drop(inner);
-                return refuse(format!("runner {} went away", open.runner));
+                return refuse(format!("worker {} went away", open.worker));
             };
             inner.served.insert(
                 id,
@@ -388,7 +388,7 @@ impl Calls {
     }
 }
 
-/// The hub's own calls to runners' models, for its loopback endpoint
+/// The hub's own calls to workers' models, for its loopback endpoint
 /// (`ensemble_link::loopback`), which its distiller and embedding model use.
 pub struct HubOpener(pub Arc<Calls>);
 
@@ -403,7 +403,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// What runner `name` offers: the model `q` of each of `providers`, each of
+    /// What worker `name` offers: the model `q` of each of `providers`, each of
     /// which takes `max` calls at once.
     fn offer(name: &str, providers: &[&str], max: u32) -> Offer {
         Offer {
@@ -424,9 +424,9 @@ mod tests {
         }
     }
 
-    fn open(runner: &str, provider: &str) -> Open {
+    fn open(worker: &str, provider: &str) -> Open {
         Open {
-            runner: runner.into(),
+            worker: worker.into(),
             provider: provider.into(),
             method: "POST".into(),
             path: "/chat/completions".into(),
@@ -441,7 +441,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_call_reaches_the_runner_that_shares_the_model_and_its_answer_comes_back() {
+    async fn a_call_reaches_the_worker_that_shares_the_model_and_its_answer_comes_back() {
         let calls = Arc::new(Calls::default());
         let (gpu, id, mut served) = calls
             .connect("ana", &offer("gpu-box", &["local"], 1))
@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(next(&mut laptop_frames).await, Frame::Done { call: 5 });
         assert!(calls.lock().served.is_empty(), "its place is given back");
 
-        // bob may not call a runner of ana's.
+        // bob may not call a worker of ana's.
         let bob = Caller::Account { name: "bob".into() };
         let (bobs, _, mut bobs_frames) = calls.connect("bob", &offer("desk", &[], 1)).unwrap();
         calls.frame(
@@ -531,10 +531,10 @@ mod tests {
         };
         assert_eq!(status, UNAVAILABLE);
         assert!(
-            message.contains("only with its owner's runners"),
+            message.contains("only with its owner's workers"),
             "{message}"
         );
-        // The hub may; a provider it shares no model of, or a runner not there,
+        // The hub may; a provider it shares no model of, or a worker not there,
         // is unavailable.
         let mut answer = calls.open_as_hub(open("ana/gpu-box", "big"), vec![]);
         assert!(
@@ -557,9 +557,9 @@ mod tests {
         );
         let hubs = calls.open_as_hub(open("ana/gpu-box", "local"), vec![]);
         assert!(matches!(next(&mut served).await, Frame::Open { .. }));
-        assert_eq!(calls.offered()[0].runner, "ana/gpu-box");
+        assert_eq!(calls.offered()[0].worker, "ana/gpu-box");
 
-        // The runner goes away while it serves, and while another call
+        // The worker goes away while it serves, and while another call
         // waits for its one place: both callers hear so at once.
         let mut waiting = calls.open_as_hub(open("ana/gpu-box", "local"), vec![]);
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -578,7 +578,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_call_to_a_runner_with_no_free_place_waits_then_is_answered_busy() {
+    async fn a_call_to_a_worker_with_no_free_place_waits_then_is_answered_busy() {
         let calls = Arc::new(Calls::default());
         let (_gpu, _, mut served) = calls
             .connect("ana", &offer("gpu-box", &["local"], 1))

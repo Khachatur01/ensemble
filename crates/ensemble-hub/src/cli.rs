@@ -20,7 +20,7 @@ be read. A key a secrets manager keeps is read from the environment. MCP
 clients reach the hub over MCP, with an account's token.";
 
 /// An Ensemble hub, run by this computer: accounts, the task tracker, the
-/// knowledge base, MCP for MCP clients, and the link runners connect to.
+/// knowledge base, MCP for MCP clients, and the link workers connect to.
 #[derive(Debug, Parser)]
 #[command(name = "ensemble-hub", version, after_help = AFTER_HELP, max_term_width = 100)]
 pub struct Cli {
@@ -38,7 +38,7 @@ pub fn command<H>(hub: &Registry<H>) -> clap::Command {
     let groups = [
         ("user", "The hub's accounts."),
         ("role", "The hub's roles."),
-        ("runner", "The runners connected to the hub."),
+        ("worker", "The workers connected to the hub."),
         (
             "tasks",
             "The task tracker: its integrations with trackers, and its task picker.",
@@ -106,7 +106,7 @@ pub enum Command {
         /// other computers too.
         #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1")]
         http_host: std::net::IpAddr,
-        /// The port of the REST API, MCP and the runners' link.
+        /// The port of the REST API, MCP and the workers' link.
         #[arg(long, value_name = "PORT", default_value_t = 7700)]
         http_port: u16,
     },

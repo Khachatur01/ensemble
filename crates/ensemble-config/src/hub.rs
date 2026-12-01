@@ -5,7 +5,7 @@
 //! computer; where it listens is what `serve` is given, not a setting. Its
 //! core is its accounts, their roles and what each may do, and its ANN
 //! pool, the providers it calls and their models. Everything else is a
-//! **module**, each always on: the REST API, MCP, the runners' link, the
+//! **module**, each always on: the REST API, MCP, the workers' link, the
 //! knowledge base and the task tracker.
 //!
 //! No setting has a default value: a new hub starts with every one written
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub struct Hub {
     /// The hub's name, for its log and its listings.
     pub owner: String,
-    /// The hub's ANN pool: its own providers, and runners it reaches over
+    /// The hub's ANN pool: its own providers, and workers it reaches over
     /// their links.
     pub llm: AnnPool,
     pub accounts: Accounts,
@@ -52,7 +52,7 @@ pub struct AccountRules {
     pub lockout_minutes: u32,
 }
 
-/// The modules with settings. The REST API, MCP and the runners' link have
+/// The modules with settings. The REST API, MCP and the workers' link have
 /// none, and are always on all the same.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Modules {
@@ -102,7 +102,7 @@ pub struct Tasks {
     /// By the name the admin gives each; empty for no inbox.
     pub integrations: BTreeMap<String, Integration>,
     /// Who works on each task, as the decision models choose; none: no task
-    /// is given to a runner.
+    /// is given to a worker.
     pub task_picker: Option<TaskPickerSetting>,
 }
 
@@ -111,7 +111,7 @@ pub struct Tasks {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Integration {
     pub kind: IssueTracker,
-    /// The signal: an issue with this label is for the runners of the person
+    /// The signal: an issue with this label is for the workers of the person
     /// it is assigned to.
     pub label: String,
     pub poll_seconds: u32,
@@ -227,7 +227,7 @@ pub struct HubSettings {
     /// tasks, by the name given each.
     pub integrations: BTreeMap<String, IntegrationSetting>,
     /// The task tracker's task picker: the decision models that choose who works on each task, and what they
-    /// are asked. None: the hub gives no task to a runner.
+    /// are asked. None: the hub gives no task to a worker.
     pub task_picker: Option<TaskPickerSetting>,
 }
 
@@ -444,7 +444,7 @@ impl HubSettings {
         let mut integrations = BTreeMap::new();
         for (name, t) in &self.integrations {
             let at = format!("integrations.{name}");
-            if !super::runner::valid_name(name) {
+            if !super::worker::valid_name(name) {
                 problems.push(format!(
                     "{at}: the name must be letters, digits, '-', '_' or '.'"
                 ));

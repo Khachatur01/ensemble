@@ -1,20 +1,20 @@
-//! One worker per directory. The worker that runs a repository's tasks, in
-//! the runner, holds a lock file in the repository's state directory, and the
-//! one that distills a knowledge vault holds one in the vault's `.git`; another
-//! that finds it held leaves that work to it. The runner holds one in its own
-//! state directory, so a computer runs one runner.
+//! One process per directory. The repository loop that runs a repository's
+//! tasks, in the worker, holds a lock file in the repository's state
+//! directory, and the distiller of a knowledge vault holds one in the vault's
+//! `.git`; another that finds it held leaves that work to it. The worker holds
+//! one in its own state directory, so a computer runs one worker.
 
 use std::path::{Path, PathBuf};
 
-const LOCK_FILE: &str = "worker.lock";
+const LOCK_FILE: &str = "ensemble.lock";
 
 /// The lock, held until it is dropped.
 #[derive(Debug)]
-pub struct WorkerLock {
+pub struct Lock {
     path: PathBuf,
 }
 
-impl Drop for WorkerLock {
+impl Drop for Lock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -46,7 +46,7 @@ pub fn holder(state: &Path) -> Option<u32> {
 }
 
 /// Take the lock in `state`, or say which process has it.
-pub fn acquire(state: &Path) -> Result<WorkerLock, u32> {
+pub fn acquire(state: &Path) -> Result<Lock, u32> {
     let path = state.join(LOCK_FILE);
     let _ = std::fs::create_dir_all(state);
     for _ in 0..2 {
@@ -58,7 +58,7 @@ pub fn acquire(state: &Path) -> Result<WorkerLock, u32> {
             Ok(mut file) => {
                 use std::io::Write;
                 let _ = write!(file, "{}", std::process::id());
-                return Ok(WorkerLock { path });
+                return Ok(Lock { path });
             }
             Err(_) => match holder(state) {
                 Some(pid) => return Err(pid),

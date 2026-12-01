@@ -1,18 +1,18 @@
-//! The hub's task picker: the decision models that choose which worker, a
-//! runner's harness and the model it drives, or a model of a runner's pool
+//! The hub's task picker: the decision models that choose which assignment, a
+//! worker's harness and the model it drives, or a model of a worker's pool
 //! alone, works on each task, tried in order, and what they are asked. One
 //! for the hub, not per account.
 //!
 //! A person writes the questions (`questions`): each a `choice` among named
 //! options, a `score` of ordered levels or a `noul`, yes or no; each answer
-//! with what it means for the worker, its **effects**, from a fixed
-//! vocabulary ([`Effect`]). The worker choice itself is Ensemble's: one
-//! `choice` among the workers the hub knows that every answer's effects
+//! with what it means for the assignment, its **effects**, from a fixed
+//! vocabulary ([`Effect`]). The assignment choice itself is Ensemble's: one
+//! `choice` among the assignments the hub knows that every answer's effects
 //! allow. Each question has the least confidence its answer must have, and
-//! the worker choice its own (`worker_min_confidence`); less, and the task
+//! the assignment choice its own (`assignment_min_confidence`); less, and the task
 //! waits for a person to choose.
 //!
-//! Without a task picker, the hub gives no task to a runner.
+//! Without a task picker, the hub gives no task to a worker.
 
 use super::ann::{Known, Tier};
 use super::harness::HarnessKind;
@@ -27,9 +27,9 @@ pub struct TaskPickerSetting {
     /// The decision models asked, in order: the next when one fails or
     /// does not answer in time.
     pub decision_models: Vec<ModelSetting>,
-    /// The least probability, from 0 to 1, the worker chosen must have.
-    pub worker_min_confidence: f64,
-    /// What else they are asked, in order, before the worker is chosen.
+    /// The least probability, from 0 to 1, the assignment chosen must have.
+    pub assignment_min_confidence: f64,
+    /// What else they are asked, in order, before the assignment is chosen.
     pub questions: Vec<PickerQuestion>,
 }
 
@@ -81,7 +81,7 @@ impl QuestionKind {
 }
 
 /// One answer of a question: its name, what it means, and its effects on
-/// the worker.
+/// the assignment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PickerAnswer {
@@ -92,7 +92,7 @@ pub struct PickerAnswer {
     pub effects: Vec<Effect>,
 }
 
-/// What an answer means for the worker. The vocabulary is fixed.
+/// What an answer means for the assignment. The vocabulary is fixed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Effect {
@@ -103,12 +103,12 @@ pub enum Effect {
     MinContext { tokens: u32 },
     /// Its model makes tool calls.
     NeedsTools,
-    /// A worker of this harness or model is chosen before the others the
+    /// An assignment of this harness or model is chosen before the others the
     /// decision model ranks high enough.
     Prefer { name: String },
-    /// No worker of this harness or model.
+    /// No assignment of this harness or model.
     Avoid { name: String },
-    /// The task only needs an answer: a model of a runner's pool answers it
+    /// The task only needs an answer: a model of a worker's pool answers it
     /// alone, in one reply, with no harness, no worktree and no tools.
     /// Without it, a model alone never works on a task.
     ModelAlone,
@@ -268,8 +268,8 @@ impl TaskPickerSetting {
             );
         }
         confidence(
-            "task_picker.worker_min_confidence",
-            self.worker_min_confidence,
+            "task_picker.assignment_min_confidence",
+            self.assignment_min_confidence,
             problems,
         );
         let mut names = BTreeSet::new();
@@ -280,9 +280,9 @@ impl TaskPickerSetting {
                     "{at}: the name must be one word of letters, digits, '-' or '_'"
                 ));
             }
-            if q.name == WORKER {
+            if q.name == ASSIGNMENT {
                 problems.push(format!(
-                    "{at}: `{WORKER}` is the worker choice's own name; give the question another"
+                    "{at}: `{ASSIGNMENT}` is the assignment choice's own name; give the question another"
                 ));
             }
             if !names.insert(q.name.as_str()) {
@@ -297,8 +297,8 @@ impl TaskPickerSetting {
     }
 }
 
-/// The worker choice's name, as the decision model is asked it.
-pub const WORKER: &str = "worker";
+/// The assignment choice's name, as the decision model is asked it.
+pub const ASSIGNMENT: &str = "assignment";
 
 impl PickerQuestion {
     fn check_answers(&self, at: &str, problems: &mut Vec<String>) {
@@ -402,7 +402,7 @@ mod tests {
     fn the_basic_template_is_valid() {
         let picker = TaskPickerSetting {
             decision_models: Vec::new(),
-            worker_min_confidence: 0.5,
+            assignment_min_confidence: 0.5,
             questions: template("basic").unwrap(),
         };
         let mut problems = Vec::new();

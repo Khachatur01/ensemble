@@ -19,7 +19,7 @@ pub fn use_op(op: &'static str) -> Asked {
 pub const PERMISSIONS: &[(&str, &str)] = &[
     ("share", "keep knowledge in the vault"),
     ("recall", "read the vault's notes"),
-    ("tasks", "have tasks worked on by their runners"),
+    ("tasks", "have tasks worked on by their workers"),
     ("admin", "manage users and the hub's settings"),
 ];
 

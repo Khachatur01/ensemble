@@ -14,7 +14,7 @@
 //! The notes are a product of the shares: a new note format rebuilds them from
 //! the shares instead of migrating them. `README.md` and `index/` are a
 //! product of the notes, written again at each commit. Any session may add a
-//! share, writing one file at once; only the worker that holds the vault's
+//! share, writing one file at once; only the distiller that holds the vault's
 //! lock runs `git`, so two processes never fight over git's index. The whole
 //! vault may be pushed to a repository the admin chose, one way: nothing is
 //! ever taken back from it.
@@ -226,7 +226,7 @@ impl Vault {
         self.root.join(".git").exists()
     }
 
-    /// Where the worker's lock lives: inside `.git`, so it is never committed.
+    /// Where the distiller's lock lives: inside `.git`, so it is never committed.
     pub fn lock_dir(&self) -> PathBuf {
         self.root.join(".git")
     }
@@ -267,7 +267,7 @@ impl Vault {
     }
 
     /// Keep a share, as it is, and give it an id. It is written in one step, so
-    /// the worker never reads half of it.
+    /// the distiller never reads half of it.
     pub fn add_share(
         &self,
         shared_by: &str,

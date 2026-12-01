@@ -6,10 +6,10 @@
 //!    (a repository's name), becomes a **task** of that account. The issue
 //!    says so. With no such account, or no project, the issue is
 //!    blocked, saying why, once.
-//! 2. The task waits on the hub until one of the account's runners claims
+//! 2. The task waits on the hub until one of the account's workers claims
 //!    it, in a repository of the project's name in its
 //!    workspace, cloned there first when it had none; the issue goes to
-//!    `in-progress`, naming the runner. A runner with no copy of the
+//!    `in-progress`, naming the worker. A worker with no copy of the
 //!    project and no repository to clone asks where it is, as a question.
 //! 3. What the task says comes back: a question (the issue goes to `blocked`,
 //!    and the assignee's next comment is the answer), then its result
@@ -41,9 +41,9 @@ pub enum Stage {
     /// No task: no account takes it, or it names no project; the issue says
     /// why.
     Unassigned,
-    /// A task, waiting for a runner.
+    /// A task, waiting for a worker.
     Queued,
-    /// A runner runs it.
+    /// A worker runs it.
     Running,
     /// The task asked a question, posted on the issue.
     Asking,
@@ -309,7 +309,7 @@ impl ServerInbox {
         self.say(
             issue,
             &format!(
-                "Picked up as task {task}. It runs on the first of {account}'s runners to take it, in its folder named {project}; a runner without one asks here which repository to clone."
+                "Picked up as task {task}. It runs on the first of {account}'s workers to take it, in its folder named {project}; a worker without one asks here which repository to clone."
             ),
             Status::Open,
             &mut d,
@@ -502,7 +502,7 @@ mod tests {
         assert!(w.inbox.pass().unwrap().is_empty(), "said once");
         assert_eq!(w.board().list().unwrap().len(), 1, "made once");
 
-        let laptop = crate::board::worker("laptop");
+        let laptop = crate::board::assignment("laptop");
         w.board().put_on(&ticket.id, &laptop).unwrap();
         assert_eq!(
             w.board().take(&ticket.id, "laptop", 60, true).unwrap(),
@@ -524,7 +524,7 @@ mod tests {
         w.inbox.pass().unwrap();
         let id = w.board().list().unwrap()[0].ticket.id.clone();
         w.board()
-            .put_on(&id, &crate::board::worker("laptop"))
+            .put_on(&id, &crate::board::assignment("laptop"))
             .unwrap();
         w.board().take(&id, "laptop", 60, true).unwrap();
         w.board()
@@ -570,7 +570,7 @@ mod tests {
         );
 
         w.board()
-            .put_on(&id, &crate::board::worker("laptop"))
+            .put_on(&id, &crate::board::assignment("laptop"))
             .unwrap();
 
         w.board().take(&id, "laptop", 60, true).unwrap();

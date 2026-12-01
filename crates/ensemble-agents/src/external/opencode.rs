@@ -1,4 +1,4 @@
-//! The `opencode` adapter: the OpenCode CLI, as a harness of the runner.
+//! The `opencode` adapter: the OpenCode CLI, as a harness of the worker.
 //!
 //! OpenCode is a whole agent: it runs its own loop with its own tools in the
 //! project directory, on whichever provider and model it is given. Its `run`
@@ -11,7 +11,7 @@
 //!
 //! The run.s model is on a provider of the ANN pool, which goes in as an
 //! OpenCode provider in the same inline config, so the endpoint and its key
-//! are kept by the runner alone and never written anywhere else.
+//! are kept by the worker alone and never written anywhere else.
 //!
 //! `opencode run --standalone` starts a private server for the run, which
 //! inherits this environment; the shared background service would not.
@@ -131,7 +131,7 @@ pub fn config(agent: &RunSpec, oc: &OpenCodeAdapter, backend: &LlmBackend) -> Va
 /// A provider of the ANN pool as an OpenCode provider serving the run's one
 /// model.
 fn provider(backend: &LlmBackend, oc: &OpenCodeAdapter) -> Value {
-    // The runner pairs OpenCode only with OpenAI-compatible providers; the URL
+    // The worker pairs OpenCode only with OpenAI-compatible providers; the URL
     // and key are the same either way if one gets this far.
     let (base_url, api_key) = (backend.settings.base_url(), backend.settings.api_key());
     let mut options = json!({

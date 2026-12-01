@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Ensemble's operations: everything a person can do to a hub or a runner, defined once, with the input, access and errors every interface adapts, and the command line and local socket made from them."
+description = "Ensemble's operations: everything a person can do to a hub or a worker, defined once, with the input, access and errors every interface adapts, and the command line and local socket made from them."
 
 [dependencies]
 ensemble-core.workspace = true

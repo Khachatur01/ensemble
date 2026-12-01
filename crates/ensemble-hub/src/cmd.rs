@@ -1,7 +1,7 @@
 //! `ensemble-hub …`: a hub this computer runs: its settings, the server,
 //! its accounts, and its knowledge vault. Whoever can read the hub's folder
-//! administers it. The hub knows nothing of a runner on the same computer:
-//! a runner reaches it as any other does, over the link.
+//! administers it. The hub knows nothing of a worker on the same computer:
+//! a worker reaches it as any other does, over the link.
 
 use crate::Ctx;
 use crate::cli::{Command, KnowledgeCommand};
@@ -204,7 +204,7 @@ fn check(ctx: &Ctx) -> Result<ExitCode, String> {
     if !ensemble_knowledge::Vault::new(&knowledge.vault).exists() {
         println!("  it is not a git repository yet; `ensemble-hub serve` makes it");
     }
-    // The models of runners are reached only while the hub serves.
+    // The models of workers are reached only while the hub serves.
     let backends = hub.llm.backends(None);
     let candidates: Vec<(&config::LlmBackend, &str)> = knowledge
         .distill
@@ -249,8 +249,8 @@ fn check(ctx: &Ctx) -> Result<ExitCode, String> {
                         .map_err(|e| e.to_string())
                 }
                 None => Err(match hub.llm.relayed.get(&e.provider) {
-                    Some(runner) => format!(
-                        "it is runner {runner}'s, which the hub reaches only while it serves"
+                    Some(worker) => format!(
+                        "it is worker {worker}'s, which the hub reaches only while it serves"
                     ),
                     None => format!("no provider '{}'", e.provider),
                 }),
@@ -305,8 +305,8 @@ fn serve(ctx: &Ctx, listen: SocketAddr) -> Result<ExitCode, String> {
 fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
     let dir = ctx.dir.clone();
     let hub = kept::load(&dir)?;
-    // The backends of runners the hub uses, served on loopback, each call
-    // relayed to its runner.
+    // The backends of workers the hub uses, served on loopback, each call
+    // relayed to its worker.
     let calls: std::sync::Arc<crate::calls::Calls> = std::sync::Arc::default();
     let loopback = ensemble_core::runtime::shared()
         .block_on(ensemble_link::loopback::Loopback::start(
@@ -380,7 +380,7 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
         .with_tasks(tasks)
         .with_calls(calls.clone());
     server.operations().1.listening(listen);
-    // `runner.models` lists what the connected runners share.
+    // `worker.models` lists what the connected workers share.
     server.operations().1.when_serving(move || {
         serde_json::Value::Array(
             calls
@@ -388,7 +388,7 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
                 .into_iter()
                 .map(|o| {
                     serde_json::json!({
-                        "runner": o.runner,
+                        "worker": o.worker,
                         "provider": o.provider,
                         "max_concurrent": o.max_calls,
                         "models": o.models,
@@ -399,7 +399,7 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
     });
     let server: &'static crate::server::Server<'static> = Box::leak(Box::new(server));
     server.answer_operations();
-    // The task picker chooses the worker of each task of the runners
+    // The task picker chooses the assignment of each task of the workers
     // connected now.
     let dispatcher = crate::dispatch::Dispatcher::new(&dir.tasks(), move || server.routes.now());
     dispatcher.apply(hub.modules.tasks.task_picker.as_ref(), &hub.llm.direct);
@@ -414,7 +414,7 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
         if now.modules.tasks.integrations != hub.modules.tasks.integrations {
             local::restart();
             return Some(
-                "The running hub starts again to use it; runners connect again by themselves."
+                "The running hub starts again to use it; workers connect again by themselves."
                     .into(),
             );
         }

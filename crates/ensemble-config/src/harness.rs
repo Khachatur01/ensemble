@@ -1,10 +1,10 @@
-//! The harnesses of a runner: the programs that drive an LLM to work in a
+//! The harnesses of a worker: the programs that drive an LLM to work in a
 //! repository. A harness is not an ANN, so it is a list of its own beside the
 //! ANN pool. There is at most one of each kind: Claude Code, Codex and
-//! OpenCode, each a CLI the runner runs, and `builtin`, Ensemble's own loop.
-//! A runner has only the harnesses a person added, and Claude Code and Codex
+//! OpenCode, each a CLI the worker runs, and `builtin`, Ensemble's own loop.
+//! A worker has only the harnesses a person added, and Claude Code and Codex
 //! drive only the models of their own vendor a person added to them. None is
-//! shared: a task runs on its own account's runners.
+//! shared: a task runs on its own account's workers.
 
 use crate::ann::Tier;
 use serde::{Deserialize, Serialize};
@@ -77,11 +77,11 @@ pub struct HarnessModel {
     pub abilities: Option<String>,
 }
 
-/// A harness that is a CLI the runner starts.
+/// A harness that is a CLI the worker starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CliHarness {
-    /// Its command was not found when the runner last looked.
+    /// Its command was not found when the worker last looked.
     pub missing: bool,
     /// The CLI, by its name on PATH or its path.
     pub command: String,
@@ -108,7 +108,7 @@ pub struct BuiltinHarness {
     pub max_tokens: u32,
 }
 
-/// A runner's harnesses as they are kept: those a person added, at most one
+/// A worker's harnesses as they are kept: those a person added, at most one
 /// of each kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,7 +1,7 @@
 //! Where Ensemble keeps everything on a computer: one folder, `--config-dir`
 //! (by default `$XDG_STATE_HOME/ensemble`, that is
 //! `~/.local/state/ensemble/`), with a folder for a hub, `hub/`, and one for
-//! a runner, `runner/`, each of its own: neither reads the other's.
+//! a worker, `worker/`, each of its own: neither reads the other's.
 //!
 //! ```text
 //! <config-dir>/
@@ -10,7 +10,7 @@
 //!     knowledge/         vault/ (the notes, a git repository), embeddings.db
 //!     tasks/             database.db (the tasks it keeps)
 //!     trackers/          database.db (which issue became which task)
-//!   runner/              this computer's runner (RunnerDir)
+//!   worker/              this computer's worker (WorkerDir)
 //!     core/              database.db (settings, sealed keys, hub tokens), master.key
 //!     workdirs/          the runs and worktrees of each repository it works in
 //!     records.jsonl      every run: its harness, model, time and tokens
@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The database file in a folder of a hub's or a runner's, such as its core.
+/// The database file in a folder of a hub's or a worker's, such as its core.
 pub const DB_FILE: &str = "database.db";
 
 /// The folder `--config-dir` names, for the rest of this process.
@@ -114,20 +114,20 @@ impl HubDir {
     }
 }
 
-/// The folder of this computer's runner, `<config-dir>/runner/`. A computer
-/// runs one runner; its lock and its socket are named for this folder.
+/// The folder of this computer's worker, `<config-dir>/worker/`. A computer
+/// runs one worker; its lock and its socket are named for this folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunnerDir(PathBuf);
+pub struct WorkerDir(PathBuf);
 
-impl RunnerDir {
-    /// The runner whose folder is `dir`.
+impl WorkerDir {
+    /// The worker whose folder is `dir`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        RunnerDir(dir.into())
+        WorkerDir(dir.into())
     }
 
-    /// This computer's runner: `<config-dir>/runner/`.
+    /// This computer's worker: `<config-dir>/worker/`.
     pub fn this() -> Result<Self, String> {
-        Ok(RunnerDir(root()?.join("runner")))
+        Ok(WorkerDir(root()?.join("worker")))
     }
 
     pub fn path(&self) -> &Path {
@@ -152,25 +152,25 @@ impl RunnerDir {
     }
 }
 
-/// The state of the work the runner does in `workdir`: its tasks, runs and
+/// The state of the work the worker does in `workdir`: its tasks, runs and
 /// worktrees. Named for the folder, with a hash of its whole path so two
 /// folders of the same name do not share one.
 pub fn dir_for(workdir: &Path) -> Result<PathBuf, String> {
-    dir_in(RunnerDir::this()?.path(), workdir)
+    dir_in(WorkerDir::this()?.path(), workdir)
 }
 
-/// [`dir_for`], for the runner whose folder is `runner` instead of this
+/// [`dir_for`], for the worker whose folder is `worker` instead of this
 /// computer's.
-pub fn dir_in(runner: &Path, workdir: &Path) -> Result<PathBuf, String> {
+pub fn dir_in(worker: &Path, workdir: &Path) -> Result<PathBuf, String> {
     let canonical = workdir
         .canonicalize()
         .map_err(|e| format!("{}: {e}", workdir.display()))?;
-    Ok(runner.join("workdirs").join(labelled(&canonical)))
+    Ok(worker.join("workdirs").join(labelled(&canonical)))
 }
 
-/// What this computer's runner keeps while it runs: its lock.
-pub fn runner_dir() -> Result<PathBuf, String> {
-    Ok(RunnerDir::this()?.path().to_path_buf())
+/// What this computer's worker keeps while it runs: its lock.
+pub fn worker_dir() -> Result<PathBuf, String> {
+    Ok(WorkerDir::this()?.path().to_path_buf())
 }
 
 /// What a hub this computer runs keeps while it runs: its lock.
@@ -179,21 +179,21 @@ pub fn hub_dir() -> Result<PathBuf, String> {
 }
 
 /// Where the hub whose state is in `hub_dir` takes the operations of
-/// `ensemble-hub …`, as [`runner_socket`] says.
+/// `ensemble-hub …`, as [`worker_socket`] says.
 pub fn hub_socket(hub_dir: &Path) -> PathBuf {
-    runner_socket(hub_dir)
+    worker_socket(hub_dir)
 }
 
-/// Where the runner whose state is in `runner_dir` takes the operations of
-/// `ensemble-runner …`. A socket's path must be short, so it is not in the
+/// Where the worker whose state is in `worker_dir` takes the operations of
+/// `ensemble-worker …`. A socket's path must be short, so it is not in the
 /// state directory but in the runtime one (`$XDG_RUNTIME_DIR`, else `/tmp`),
-/// in a folder only its user may enter, named by a hash of `runner_dir`.
-pub fn runner_socket(runner_dir: &Path) -> PathBuf {
+/// in a folder only its user may enter, named by a hash of `worker_dir`.
+pub fn worker_socket(worker_dir: &Path) -> PathBuf {
     // What the kernel takes, less room to spare.
     const MAX_SOCKET_PATH: usize = 100;
     let file = format!(
         "{:016x}.sock",
-        fnv1a(runner_dir.to_string_lossy().as_bytes())
+        fnv1a(worker_dir.to_string_lossy().as_bytes())
     );
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())

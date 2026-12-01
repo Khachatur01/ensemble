@@ -1,20 +1,20 @@
 //! The hub, `ensemble-hub`: the services of an agentic development system.
 //! A team runs one hub on a server. Client agents reach it over MCP (`mcp`),
 //! signed in with an account's token, to share to and recall from the
-//! organization's vault and to make and follow tasks. Each member's runner
+//! organization's vault and to make and follow tasks. Each member's worker
 //! opens WebSockets to it (`ensemble_link`), signed in with a token: to lease
 //! and run the tasks the hub keeps for its account (`board`), and to say it
 //! is connected, with what it runs tasks on and the models it serves for others
-//! (`runners`).
+//! (`workers`).
 //!
 //! ```text
 //!   client agents (Claude Code, OpenCode, Codex, ...)
 //!         |  MCP over HTTP                  (mcp)
 //!         v
 //!   the hub: knowledge, tasks, accounts    (server, ensemble-knowledge, board, users)
-//!         ^  the link, a WebSocket each runner opens
+//!         ^  the link, a WebSocket each worker opens
 //!         |
-//!   ensemble-runner serve                  (ensemble-runner)
+//!   ensemble-worker serve                  (ensemble-worker)
 //! ```
 //!
 //! Everything the hub keeps is in its folder, `hub/` in `--config-dir`
@@ -44,11 +44,11 @@ pub mod kept;
 mod link_tests;
 mod mcp;
 mod openapi;
-mod runners;
 mod served;
 pub mod server;
 mod task_picker;
 pub mod users;
+mod workers;
 
 use accounts::HubContext;
 use clap::FromArgMatches;

@@ -1,15 +1,15 @@
-//! The worker of one repository: it runs the tasks the hub keeps for the
+//! The loop of one repository: it runs the tasks the hub keeps for the
 //! repository's project ([`crate::board`]).
 //!
-//! While the worker runs ([`Queue::work`], in the runner), it claims every
-//! task of the project the hub offers this runner, oldest id first, each on
+//! While the loop runs ([`Queue::work`], in the worker), it claims every
+//! task of the project the hub offers this worker, oldest id first, each on
 //! the harness and the LLM the hub's task picker chose for it once that pair
 //! is free here, renews its claim while the run works, and tells the hub how
-//! the run ended. A task offered on a pair the runner no longer has is given
+//! the run ended. A task offered on a pair the worker no longer has is given
 //! back, for the hub to choose again. A task offered on a model alone, one
 //! that only needs an answer, is asked of that model in one request, with no
 //! worktree, and its answer is the task's result. A task the
-//! worker's end interrupts is put back, and a runner that dies stops
+//! loop's end interrupts is put back, and a worker that dies stops
 //! renewing, so either way another run takes it up. What each run does as it
 //! goes is kept in its activity log ([`Runs`]).
 //!
@@ -38,7 +38,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Notify;
 use tokio::sync::futures::Notified;
 
-/// How often the worker looks at the hub for tasks that may start.
+/// How often the loop looks at the hub for tasks that may start.
 const SCAN_EVERY: Duration = Duration::from_secs(2);
 
 /// How many times a run's end is told to the hub before it is given up.
@@ -47,14 +47,14 @@ const FINISH_ATTEMPTS: u32 = 3;
 /// A task that runs here.
 struct Live {
     cancel: Arc<AtomicBool>,
-    /// Set when someone cancelled it, as opposed to the worker ending.
+    /// Set when someone cancelled it, as opposed to the loop ending.
     asked: bool,
 }
 
 /// One run of [`Queue::work`].
 type Run<'q> = Pin<Box<dyn Future<Output = ()> + Send + 'q>>;
 
-/// What a run holds of the runner's means: a harness and its model, or a
+/// What a run holds of the worker's means: a harness and its model, or a
 /// model alone.
 enum Held {
     Pair(Taken),
@@ -66,9 +66,9 @@ struct Looked {
     /// Tasks claimed on the board, each with what it runs on and the flag
     /// that stops it.
     claimed: Vec<(Ticket, Held, Arc<AtomicBool>)>,
-    /// The worker is closing: nothing new starts.
+    /// The loop is closing: nothing new starts.
     closed: bool,
-    /// Tasks offered on a pair this runner does not have, and why.
+    /// Tasks offered on a pair this worker does not have, and why.
     unfit: Vec<(String, String)>,
 }
 
@@ -94,16 +94,16 @@ struct RanOn {
 /// The tasks of one repository.
 pub struct Queue<'e> {
     ensemble: &'e Ensemble,
-    /// Where the project's tasks are kept: on the runner's hub.
+    /// Where the project's tasks are kept: on the worker's hub.
     board: Box<dyn Board + 'e>,
-    /// This runner's name, which its claims on tasks carry.
-    runner: String,
+    /// This worker's name, which its claims on tasks carry.
+    worker: String,
     /// How long a claim lasts unless renewed.
     lease: Duration,
-    /// What this runner keeps of its runs here: logs and worktrees.
+    /// What this worker keeps of its runs here: logs and worktrees.
     runs: Runs,
     /// Whether it runs only what a model answers alone, for a project the
-    /// runner has no folder for.
+    /// worker has no folder for.
     answers_only: bool,
     inner: Mutex<Inner>,
     /// Signalled whenever something starts or ends.
@@ -111,13 +111,13 @@ pub struct Queue<'e> {
 }
 
 impl<'e> Queue<'e> {
-    /// The tasks of `board`, run with `ensemble` as the runner `runner`,
+    /// The tasks of `board`, run with `ensemble` as the worker `worker`,
     /// keeping what it runs in `runs`.
-    pub fn new(ensemble: &'e Ensemble, runs: Runs, board: impl Board + 'e, runner: &str) -> Self {
+    pub fn new(ensemble: &'e Ensemble, runs: Runs, board: impl Board + 'e, worker: &str) -> Self {
         Queue {
             ensemble,
             board: Box::new(board),
-            runner: runner.to_string(),
+            worker: worker.to_string(),
             lease: LEASE,
             runs,
             answers_only: false,
@@ -127,7 +127,7 @@ impl<'e> Queue<'e> {
     }
 
     /// Run only the tasks offered on a model alone, which need no folder:
-    /// for a project the runner has no folder for.
+    /// for a project the worker has no folder for.
     pub fn answers_only(mut self) -> Self {
         self.answers_only = true;
         self
@@ -157,7 +157,7 @@ impl<'e> Queue<'e> {
     }
 
     /// Run every task of the board that may start, oldest id first, as the
-    /// runner's harnesses and models allow, until [`Queue::close`] and the
+    /// worker's harnesses and models allow, until [`Queue::close`] and the
     /// runs left end. The board is looked at again every few seconds, and at
     /// once when a run ends.
     pub async fn work(&self) {
@@ -184,7 +184,7 @@ impl<'e> Queue<'e> {
             }
             for (id, why) in looked.unfit {
                 self.note(&id, &format!("gave it back: {why}"));
-                if let Err(e) = self.board.give_back(&id, &self.runner, &why).await {
+                if let Err(e) = self.board.give_back(&id, &self.worker, &why).await {
                     self.note(&id, &format!("could not give it back: {e}"));
                 }
             }
@@ -199,22 +199,22 @@ impl<'e> Queue<'e> {
         }
     }
 
-    /// The harness and the model the hub offers `task` to this runner on,
+    /// The harness and the model the hub offers `task` to this worker on,
     /// when it may start here: not ended, not asking, not waiting for its gate
-    /// to be confirmed or another task, not running on another runner, and
+    /// to be confirmed or another task, not running on another worker, and
     /// not given back by this one.
     fn offered<'t>(&self, task: &'t Task, all: &[Task]) -> Option<(&'t str, &'t str)> {
-        let Pick::Offered { worker } = &task.pick else {
+        let Pick::Offered { assignment } = &task.pick else {
             return None;
         };
-        let may = worker.runner == self.runner
+        let may = assignment.worker == self.worker
             && task.status.is_none()
             && task.question.is_none()
             && !task.gate_unconfirmed
-            && task.running_on.as_ref().is_none_or(|n| *n == self.runner)
-            && !task.given_back.iter().any(|g| g.runner == self.runner)
+            && task.running_on.as_ref().is_none_or(|n| *n == self.worker)
+            && !task.given_back.iter().any(|g| g.worker == self.worker)
             && waiting_for(&task.ticket, all).is_empty();
-        may.then_some((worker.harness.as_str(), worker.model.as_str()))
+        may.then_some((assignment.harness.as_str(), assignment.model.as_str()))
     }
 
     /// The board's tasks. A board that cannot be reached is said once, until
@@ -239,7 +239,7 @@ impl<'e> Queue<'e> {
         }
     }
 
-    /// One look at what to start: the tasks the hub offers this runner,
+    /// One look at what to start: the tasks the hub offers this worker,
     /// each claimed with the pair the hub chose for it once that is free.
     async fn look(&self) -> Looked {
         let all = self.scan().await;
@@ -264,13 +264,13 @@ impl<'e> Queue<'e> {
                         ticket.id.clone(),
                         format!(
                             "{}: a task with a gate is not answered by a model alone, as its gate runs in a worktree",
-                            self.runner
+                            self.worker
                         ),
                     ));
                     continue;
                 }
                 if !alone && self.answers_only {
-                    // The runner gets the project's folder for it.
+                    // The worker gets the project's folder for it.
                     continue;
                 }
                 let taken = if alone {
@@ -292,7 +292,7 @@ impl<'e> Queue<'e> {
                         continue;
                     }
                     Err(why) => {
-                        unfit.push((ticket.id.clone(), format!("{}: {why}", self.runner)));
+                        unfit.push((ticket.id.clone(), format!("{}: {why}", self.worker)));
                         continue;
                     }
                 };
@@ -310,18 +310,18 @@ impl<'e> Queue<'e> {
         };
         let mut claimed = Vec::new();
         for (ticket, taken, cancel) in picked {
-            // An answer leaves nothing in a folder: any runner may go on.
+            // An answer leaves nothing in a folder: any worker may go on.
             let movable = matches!(taken, Held::Alone(_)) || self.movable(&ticket);
             match self
                 .board
-                .claim(&ticket.id, &self.runner, self.lease, movable)
+                .claim(&ticket.id, &self.worker, self.lease, movable)
                 .await
             {
                 Ok(Claim::Taken) => {
                     self.lock().waits.remove(&ticket.id);
                     claimed.push((ticket, taken, cancel));
                 }
-                // Another runner was first, or the hub could not be asked:
+                // Another worker was first, or the hub could not be asked:
                 // the next look tries again.
                 Ok(Claim::Refused(_)) | Err(_) => {
                     self.lock().live.remove(&ticket.id);
@@ -336,15 +336,15 @@ impl<'e> Queue<'e> {
         }
     }
 
-    /// Keep this runner's claim on task `id` while it runs: renewed four times
+    /// Keep this worker's claim on task `id` while it runs: renewed four times
     /// a lease. Someone cancelling the task, or the claim lost to another
-    /// runner (or not renewed for a whole lease), stops the run through
+    /// worker (or not renewed for a whole lease), stops the run through
     /// `cancel`; a lost claim also sets `lost`. Never resolves.
     async fn hold(&self, id: &str, cancel: &AtomicBool, lost: &AtomicBool) {
         let mut failing: Option<Instant> = None;
         loop {
             tokio::time::sleep(self.lease / 4).await;
-            match self.board.renew(id, &self.runner, self.lease).await {
+            match self.board.renew(id, &self.worker, self.lease).await {
                 Ok(Renewal::Kept) => failing = None,
                 Ok(Renewal::Cancel) => {
                     if let Some(live) = self.lock().live.get_mut(id) {
@@ -366,7 +366,7 @@ impl<'e> Queue<'e> {
         }
     }
 
-    /// The repository `ticket` works in: the worker's, or a folder of it the
+    /// The repository `ticket` works in: the loop's, or a folder of it the
     /// ticket's `repo` names.
     fn project_of(&self, ticket: &Ticket) -> Result<PathBuf, String> {
         let workdir = self
@@ -381,7 +381,7 @@ impl<'e> Queue<'e> {
 
     /// Whether a run of `ticket` here could be carried on elsewhere: its
     /// branch can be pushed to the repository's remote. Without one, the
-    /// work is in this computer's folder, so the task stays with this runner
+    /// work is in this computer's folder, so the task stays with this worker
     /// once it has run.
     fn movable(&self, ticket: &Ticket) -> bool {
         self.project_of(ticket)
@@ -401,7 +401,7 @@ impl<'e> Queue<'e> {
                     &format!("pushed {} at {commit} to {}", wt.branch, worktree::REMOTE),
                 );
                 Some(Progress {
-                    node: self.runner.clone(),
+                    node: self.worker.clone(),
                     branch: wt.branch.clone(),
                     commit,
                 })
@@ -425,10 +425,10 @@ impl<'e> Queue<'e> {
             let told = match &end {
                 Some(end) => {
                     self.board
-                        .finish(id, &self.runner, end.clone(), progress.clone())
+                        .finish(id, &self.worker, end.clone(), progress.clone())
                         .await
                 }
-                None => self.board.release(id, &self.runner, progress.clone()).await,
+                None => self.board.release(id, &self.worker, progress.clone()).await,
             };
             match told {
                 Ok(()) => return,
@@ -444,7 +444,7 @@ impl<'e> Queue<'e> {
         );
         eprintln!(
             "ensemble: {}: cannot tell {} how {id} ended: {said}",
-            self.runner,
+            self.worker,
             self.board.place()
         );
     }
@@ -483,7 +483,7 @@ impl<'e> Queue<'e> {
         };
         self.changed.notify_waiters();
         let lost = lost.load(Ordering::Relaxed);
-        // Commit the work on the task's branch, unless the worker ended under
+        // Commit the work on the task's branch, unless the loop ended under
         // it: then the worktree is left as it is, for the next run.
         let asked = self.lock().live.get(&ticket.id).is_some_and(|l| l.asked);
         let interrupted_now = cancel.load(Ordering::Relaxed) && !asked;
@@ -539,14 +539,14 @@ impl<'e> Queue<'e> {
             _ => None,
         };
         let end = if lost {
-            // Another runner runs it now; what this run did stays here.
+            // Another worker runs it now; what this run did stays here.
             self.note(
                 &ticket.id,
-                "stopped: this runner's claim on the task ran out, and another runner runs it now",
+                "stopped: this worker's claim on the task ran out, and another worker runs it now",
             );
             None
         } else if interrupted_now {
-            // The worker ended under it: put back, to run again.
+            // The loop ended under it: put back, to run again.
             Some(None)
         } else if let Some(gate) = gate_failed.filter(|_| again) {
             Some(Some(End::Retry {
@@ -595,7 +595,7 @@ impl<'e> Queue<'e> {
         if !attempts.is_empty() {
             prompt.push_str("\n\nEarlier runs of this task, and what came of them:");
             for a in attempts {
-                prompt.push_str(&format!("\n- {}: {}", a.worker.name(), a.outcome));
+                prompt.push_str(&format!("\n- {}: {}", a.assignment.name(), a.outcome));
             }
         }
         prompt.push_str(&asked_before(detail.as_ref()));
@@ -625,11 +625,11 @@ impl<'e> Queue<'e> {
         let end = if lost.load(Ordering::Relaxed) {
             self.note(
                 &ticket.id,
-                "stopped: this runner's claim on the task ran out, and another runner runs it now",
+                "stopped: this worker's claim on the task ran out, and another worker runs it now",
             );
             None
         } else if stopped && !asked {
-            // The worker ended under it: put back, to run again.
+            // The loop ended under it: put back, to run again.
             Some(None)
         } else if let Some(question) = question {
             self.note(&ticket.id, &format!("needs input: {question}"));
@@ -664,7 +664,7 @@ impl<'e> Queue<'e> {
 
     /// Run `taken` on `ticket` in `dir`, then its gate if it has one. A run
     /// whose work does not pass the gate, with runs of the task left, comes
-    /// back with how the gate failed, for the hub to choose the worker of the
+    /// back with how the gate failed, for the hub to choose the assignment of the
     /// next run, which is told. Returns the outcome, front matter for the
     /// result, what the run was on, and how the gate failed when it is to run
     /// again.
@@ -690,7 +690,7 @@ impl<'e> Queue<'e> {
         prompt.push_str(&asked_before(detail));
         if let Some(p) = detail
             .and_then(|d| d.progress.as_ref())
-            .filter(|p| p.node != self.runner)
+            .filter(|p| p.node != self.worker)
         {
             prompt.push_str(&format!(
                 "\n\nThis task was started on {}: its work so far is in this folder, committed on {} at {}. Go on from there; do not start over.",
@@ -763,7 +763,7 @@ impl<'e> Queue<'e> {
         (result, reported("failed"), ran_on, Some(failed))
     }
 
-    /// Stop every run, and start nothing more, for when the worker ends.
+    /// Stop every run, and start nothing more, for when the loop ends.
     /// Tasks that were running are put back on the hub, and those that had
     /// not started stay there, for the next run.
     pub fn close(&self) {

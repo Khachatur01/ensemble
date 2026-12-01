@@ -30,7 +30,7 @@ pub enum Update {
 /// its task is done, any level, any case: `## Definition of done`.
 pub const DEFINITION_OF_DONE: &str = "Definition of done";
 
-/// The task `issue` becomes, for the person's runners: its body is the task,
+/// The task `issue` becomes, for the person's workers: its body is the task,
 /// without its definition of done, which is the task's. None when its body
 /// has no such section, or an empty one: Ensemble does not make one up. It
 /// has no gate: anyone who may write in the tracker writes its issues, so

@@ -1,4 +1,4 @@
-//! The runner's side of the link (`ensemble_link::client`) against this hub.
+//! The worker's side of the link (`ensemble_link::client`) against this hub.
 
 mod link {
     use crate::server::testing::start;
@@ -54,19 +54,19 @@ mod signing_in {
         sign_in(
             url,
             LOGIN,
-            json!({"name": name, "password": password, "client": "runner desk"}),
+            json!({"name": name, "password": password, "client": "worker desk"}),
         )
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_runner_logs_in_with_a_password_for_a_token_named_after_it() {
+    async fn a_worker_logs_in_with_a_password_for_a_token_named_after_it() {
         let hub = start();
         let token = login(&hub.url, "ana", PASSWORD).await.unwrap();
         let hello = Link::new(&hub.url, &token).hello().await.unwrap();
         assert_eq!(hello.user, "ana");
         let users = Users::load(&hub.tmp.0.join("state/core")).unwrap();
         let tokens = users.tokens("ana").unwrap();
-        assert!(tokens.iter().any(|t| t.name == "runner desk"), "{tokens:?}");
+        assert!(tokens.iter().any(|t| t.name == "worker desk"), "{tokens:?}");
         assert!(
             users
                 .get("ana")
@@ -98,7 +98,7 @@ mod signing_in {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_runner_joins_with_a_code_once_before_it_expires() {
+    async fn a_worker_joins_with_a_code_once_before_it_expires() {
         let hub = start();
         let (operations, context) = hub.server.operations();
         let made = operations
@@ -114,14 +114,14 @@ mod signing_in {
             made["note"]
                 .as_str()
                 .unwrap()
-                .contains("ensemble-runner join <hub-url> join_"),
+                .contains("ensemble-worker join <hub-url> join_"),
             "{made}"
         );
         let join = |code: &str| {
             sign_in(
                 &hub.url,
                 JOIN,
-                json!({"code": code, "client": "runner lab"}),
+                json!({"code": code, "client": "worker lab"}),
             )
         };
         let token = join(&code).await.unwrap();
@@ -161,7 +161,7 @@ mod tasks {
     use serde_json::{Value, json};
     use std::sync::Mutex;
 
-    /// What runners asked of the tasks.
+    /// What workers asked of the tasks.
     #[derive(Default)]
     struct FakeTasks {
         heard: Mutex<Vec<(String, String, Value)>>,
@@ -201,7 +201,7 @@ mod tasks {
                 TASKS.to_string(),
                 json!({"project": "shop", "owner": "mallory"})
             )],
-            "the account is the token's, never one the runner sends"
+            "the account is the token's, never one the worker sends"
         );
     }
 

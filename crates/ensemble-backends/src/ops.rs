@@ -1,8 +1,8 @@
-//! The operations on the ANN pool a hub or a runner keeps in its settings,
+//! The operations on the ANN pool a hub or a worker keeps in its settings,
 //! for every interface to reach: its providers, `provider.list`, `provider.add`,
 //! `provider.remove`, `provider.test`, `provider.key` and `provider.refresh`, and
 //! the models a person added of them, `model.list`, `model.add`,
-//! `model.remove` and `model.set`, and, for a runner, `model.share` and
+//! `model.remove` and `model.set`, and, for a worker, `model.share` and
 //! `model.unshare`; and what a provider serves now, `provider.models`.
 //!
 //! A person gives what a provider is and its key, never the name of a
@@ -23,7 +23,7 @@
 //! never forgotten, and one it lists again no longer missing.
 
 use crate::models::{Found, discover, llm};
-use ensemble_config::ann::{RUNNER_PROVIDER, split_name, valid_runner_id};
+use ensemble_config::ann::{WORKER_PROVIDER, split_name, valid_worker_id};
 use ensemble_config::kept::Change;
 use ensemble_config::{
     ANTHROPIC_API, AnnPool, AnnPoolSetting, BackendSettings, DECISION_API, LlmBackend, ModelKind,
@@ -33,7 +33,7 @@ use ensemble_ops::{Access, Caller, Code, Error, Field, Kind, Operation, Spec, op
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// A context whose settings keep an ANN pool: a hub's or a runner's.
+/// A context whose settings keep an ANN pool: a hub's or a worker's.
 pub trait WithPool {
     /// Why it may keep no key, if it may not.
     fn can_keep_keys(&self) -> Result<(), Error>;
@@ -46,7 +46,7 @@ pub trait WithPool {
     fn kept_pool(&self) -> Result<AnnPoolSetting, Error>;
 
     /// Make `edit` to the pool kept, and keep it with `change` once the
-    /// settings still load, and what uses the pool, such as a runner's
+    /// settings still load, and what uses the pool, such as a worker's
     /// teams, still does; say what the running process did with it.
     fn change_pool(
         &self,
@@ -64,24 +64,24 @@ pub trait WithPool {
     /// The value of the variable `name`, wherever it looks for one.
     fn variable(&self, name: &str) -> Option<String>;
 
-    /// The models the runner `runner` shares, as the hub knows them now:
-    /// what a provider that is that runner serves. Why they cannot be asked
+    /// The models the worker `worker` shares, as the hub knows them now:
+    /// what a provider that is that worker serves. Why they cannot be asked
     /// for now, if they cannot.
-    fn shared_by(&self, runner: &str) -> Result<Vec<Found>, Error>;
+    fn shared_by(&self, worker: &str) -> Result<Vec<Found>, Error>;
 }
 
 /// Whose pool it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     Hub,
-    Runner,
+    Worker,
 }
 
 const TYPES: &[&str] = &[
     OPENAI_COMPATIBLE_API,
     ANTHROPIC_API,
     DECISION_API,
-    RUNNER_PROVIDER,
+    WORKER_PROVIDER,
 ];
 /// Seconds one request may take, when an addition does not say.
 const TIMEOUT_SECONDS: u64 = 300;
@@ -91,7 +91,7 @@ impl Side {
     fn program(self) -> &'static str {
         match self {
             Side::Hub => "ensemble-hub",
-            Side::Runner => "ensemble-runner",
+            Side::Worker => "ensemble-worker",
         }
     }
 }
@@ -129,9 +129,9 @@ const ABILITIES: Field = Field::text(
 );
 const ADD: &[Field] = &[
     NAME,
-    Field::new("type", Kind::Choice(TYPES), "What it is: an OpenAI-compatible server, Anthropic's API, a decision model's API (TypeSafe's Jev, or Laya's laya-serve; a hub's alone), or another runner of yours, whose shared models are reached through the hub.").required(),
+    Field::new("type", Kind::Choice(TYPES), "What it is: an OpenAI-compatible server, Anthropic's API, a decision model's API (TypeSafe's Jev, or Laya's laya-serve; a hub's alone), or another worker of yours, whose shared models are reached through the hub.").required(),
     Field::text("url", "Where the server is, such as http://127.0.0.1:11434/v1, https://api.anthropic.com or https://api.typesafe.ai."),
-    Field::text("runner", "The runner, as the hub knows it: <owner>/<name>."),
+    Field::text("worker", "The worker, as the hub knows it: <owner>/<name>."),
     KEY,
     KEY_ENV,
     Field::new("max_concurrent", Kind::Number, "The most calls it takes at once, its own and those shared through the hub together: 1 for a model server on one GPU."),
@@ -165,10 +165,10 @@ const ADD_MODEL_TOOLS: Field = Field::new(
 const MAX_ANSWER_TOKENS: Field = Field::new(
     "max_answer_tokens",
     Kind::Number,
-    "The most tokens of answer asked of the LLM when it answers a task alone, less than its context window: required of an LLM of a runner's pool.",
+    "The most tokens of answer asked of the LLM when it answers a task alone, less than its context window: required of an LLM of a worker's pool.",
 );
 const ADD_MODEL: &[Field] = &[MODEL, TIER, ADD_MODEL_CONTEXT, ADD_MODEL_TOOLS, ABILITIES];
-const RUNNER_ADD_MODEL: &[Field] = &[
+const WORKER_ADD_MODEL: &[Field] = &[
     MODEL,
     TIER,
     ADD_MODEL_CONTEXT,
@@ -188,7 +188,7 @@ const SET_TOOLS: Field = Field::new(
     "Whether it makes tool calls.",
 );
 const SET: &[Field] = &[MODEL, TIER, SET_CONTEXT, SET_TOOLS, ABILITIES];
-const RUNNER_SET: &[Field] = &[
+const WORKER_SET: &[Field] = &[
     MODEL,
     TIER,
     SET_CONTEXT,
@@ -203,7 +203,7 @@ struct Add {
     #[serde(rename = "type")]
     kind: String,
     url: Option<String>,
-    runner: Option<String>,
+    worker: Option<String>,
     key: Option<String>,
     key_env: Option<String>,
     max_concurrent: Option<u32>,
@@ -279,7 +279,7 @@ where
     })
 }
 
-/// The operations on the pool of a hub or a runner, for those `access` lets.
+/// The operations on the pool of a hub or a worker, for those `access` lets.
 pub fn operations<C: WithPool + 'static>(side: Side, access: Access) -> Vec<Operation<C>> {
     let spec = |name, summary, input| Spec {
         name,
@@ -360,7 +360,7 @@ pub fn operations<C: WithPool + 'static>(side: Side, access: Access) -> Vec<Oper
                 "Add a model a provider serves to the pool, as the provider says it is: an LLM or an embedding model. One whose provider does not say is asked once.",
                 match side {
                     Side::Hub => ADD_MODEL,
-                    Side::Runner => RUNNER_ADD_MODEL,
+                    Side::Worker => WORKER_ADD_MODEL,
                 },
             ),
             move |c: &C, input: AddModel, change| add_model(c, side, input, change),
@@ -376,20 +376,20 @@ pub fn operations<C: WithPool + 'static>(side: Side, access: Access) -> Vec<Oper
         changing(
             spec(
                 "model.set",
-                "Say how strong an LLM is, how much context its server runs it with, whether it makes tool calls, or, on a runner, the most tokens of answer when it answers a task alone.",
+                "Say how strong an LLM is, how much context its server runs it with, whether it makes tool calls, or, on a worker, the most tokens of answer when it answers a task alone.",
                 match side {
                     Side::Hub => SET,
-                    Side::Runner => RUNNER_SET,
+                    Side::Worker => WORKER_SET,
                 },
             ),
             move |c: &C, input: Set, change| set(c, side, input, change),
         ),
     ];
-    if side == Side::Runner {
+    if side == Side::Worker {
         all.push(changing(
             spec(
                 "model.share",
-                "Offer a model of one of the runner's own servers through the hub, to the hub and your other runners.",
+                "Offer a model of one of the worker's own servers through the hub, to the hub and your other workers.",
                 ONE_MODEL,
             ),
             |c: &C, input: OneModel, change| share(c, &input.model, true, change),
@@ -416,14 +416,14 @@ fn list<C: WithPool>(c: &C, side: Side) -> Result<Value, Error> {
         let models: Vec<&PoolModel> = kept.models.iter().filter(|m| m.provider == *name).collect();
         let counted = format!("{} model(s) added", models.len());
         match s {
-            ProviderSetting::Runner { runner } => {
+            ProviderSetting::Worker { worker } => {
                 said.push(format!(
-                    "{name}  {RUNNER_PROVIDER} {runner}, through the hub  ({counted})"
+                    "{name}  {WORKER_PROVIDER} {worker}, through the hub  ({counted})"
                 ));
                 rows.push(json!({
                     "name": name,
-                    "type": RUNNER_PROVIDER,
-                    "runner": runner,
+                    "type": WORKER_PROVIDER,
+                    "worker": worker,
                     "models": models.len(),
                 }));
             }
@@ -457,7 +457,7 @@ fn list<C: WithPool>(c: &C, side: Side) -> Result<Value, Error> {
                         max_concurrent,
                         ..
                     } => (base_url.as_str(), *max_concurrent),
-                    ProviderSetting::Runner { .. } => ("", 0),
+                    ProviderSetting::Worker { .. } => ("", 0),
                 };
                 said.push(format!(
                     "{name}  {} at {url}  ({key_said}, {most} call(s) at once, {counted})",
@@ -487,7 +487,7 @@ fn list<C: WithPool>(c: &C, side: Side) -> Result<Value, Error> {
 fn add<C: WithPool>(c: &C, side: Side, input: Add, change: Change) -> Result<Value, Error> {
     let name = input.name.trim().to_string();
     check_name(&name)?;
-    if input.kind == DECISION_API && side == Side::Runner {
+    if input.kind == DECISION_API && side == Side::Worker {
         return Err(Error::invalid(
             "a decision model's API is a provider of the hub's pool alone: the hub decides what works on a task",
         )
@@ -512,7 +512,7 @@ fn add<C: WithPool>(c: &C, side: Side, input: Add, change: Change) -> Result<Val
     }
     let mut found = None;
     let mut keep = None;
-    let setting = if input.kind == RUNNER_PROVIDER {
+    let setting = if input.kind == WORKER_PROVIDER {
         for (given, field) in [
             (input.url.is_some(), "url"),
             (input.key.is_some(), "key"),
@@ -522,31 +522,31 @@ fn add<C: WithPool>(c: &C, side: Side, input: Add, change: Change) -> Result<Val
         ] {
             if given {
                 return Err(Error::invalid(format!(
-                    "a provider that is another runner takes no `{field}`: that runner keeps its own"
+                    "a provider that is another worker takes no `{field}`: that worker keeps its own"
                 ))
                 .on(field));
             }
         }
-        let runner =
-            input.runner.as_deref().map(str::trim).ok_or_else(|| {
-                Error::invalid("`runner` is required: <owner>/<name>").on("runner")
+        let worker =
+            input.worker.as_deref().map(str::trim).ok_or_else(|| {
+                Error::invalid("`worker` is required: <owner>/<name>").on("worker")
             })?;
-        if !valid_runner_id(runner) {
+        if !valid_worker_id(worker) {
             return Err(Error::invalid(format!(
-                "'{runner}' is not a runner as the hub knows it: <owner>/<name>, such as ana/gpu-box"
+                "'{worker}' is not a worker as the hub knows it: <owner>/<name>, such as ana/gpu-box"
             ))
-            .on("runner"));
+            .on("worker"));
         }
         if !input.no_check {
-            found = Some(c.shared_by(runner)?);
+            found = Some(c.shared_by(worker)?);
         }
-        ProviderSetting::Runner {
-            runner: runner.to_string(),
+        ProviderSetting::Worker {
+            worker: worker.to_string(),
         }
     } else {
-        if input.runner.is_some() {
+        if input.worker.is_some() {
             return Err(
-                Error::invalid("`runner` is for a provider that is another runner").on("runner"),
+                Error::invalid("`worker` is for a provider that is another worker").on("worker"),
             );
         }
         let url = input
@@ -714,14 +714,14 @@ fn test<C: WithPool>(c: &C, name: Option<&str>) -> Result<Value, Error> {
             }
         }
     }
-    for (n, runner) in &pool.relayed {
+    for (n, worker) in &pool.relayed {
         if name.is_some_and(|w| w != n) {
             continue;
         }
-        match c.shared_by(runner) {
+        match c.shared_by(worker) {
             Ok(found) => {
                 let ids: Vec<String> = found.into_iter().map(|f| f.id).collect();
-                said.push(format!("{n}: {runner} shares {}", listed(&ids)));
+                said.push(format!("{n}: {worker} shares {}", listed(&ids)));
                 rows.push(json!({ "name": n, "ok": true, "models": ids }));
             }
             Err(e) => {
@@ -758,7 +758,7 @@ fn set_key<C: WithPool>(c: &C, input: SetKey, change: Change) -> Result<Value, E
     let pool = c.pool()?;
     let Some(provider) = pool.direct.get(name) else {
         let message = if pool.relayed.contains_key(name) {
-            format!("'{name}' is another runner, which keeps its own keys")
+            format!("'{name}' is another worker, which keeps its own keys")
         } else {
             format!("there is no provider '{name}'")
         };
@@ -853,7 +853,7 @@ fn refresh<C: WithPool>(c: &C, name: Option<&str>, change: Change) -> Result<Val
             continue;
         }
         let asked = match s {
-            ProviderSetting::Runner { runner } => c.shared_by(runner),
+            ProviderSetting::Worker { worker } => c.shared_by(worker),
             _ => match pool.direct.get(n) {
                 Some(provider) => ask(provider, false),
                 None => Err(Error::new(Code::Unavailable, "it is not usable now")),
@@ -923,11 +923,11 @@ fn mark(pool: &mut AnnPoolSetting, provider: &str, found: &[Found]) {
     }
 }
 
-/// What the provider `name` serves now, as it answers: another runner's
+/// What the provider `name` serves now, as it answers: another worker's
 /// shared models, or what its server lists.
 fn serving<C: WithPool>(c: &C, kept: &AnnPoolSetting, name: &str) -> Result<Vec<Found>, Error> {
     match kept.providers.get(name) {
-        Some(ProviderSetting::Runner { runner }) => c.shared_by(runner),
+        Some(ProviderSetting::Worker { worker }) => c.shared_by(worker),
         Some(_) => match c.pool()?.direct.get(name) {
             Some(provider) => ask(provider, false),
             None => Err(Error::new(
@@ -1136,7 +1136,7 @@ fn add_model<C: WithPool>(
                 *makes_calls = tools;
             }
             *max_answer_tokens = answer_cap(side, input.max_answer_tokens, *context_window)?;
-            if side == Side::Runner && max_answer_tokens.is_none() {
+            if side == Side::Worker && max_answer_tokens.is_none() {
                 return Err(Error::invalid(
                     "`max_answer_tokens` is required: the most tokens of answer when it answers a task alone",
                 )
@@ -1177,7 +1177,7 @@ fn add_model<C: WithPool>(
 
 /// The most tokens of answer `given` for an LLM whose context window is
 /// `window`, on `side`: none on a hub, whose pool answers no task alone;
-/// more than 0 and less than the window on a runner.
+/// more than 0 and less than the window on a worker.
 fn answer_cap(side: Side, given: Option<u32>, window: Option<u32>) -> Result<Option<u32>, Error> {
     let Some(n) = given else {
         return Ok(None);
@@ -1212,7 +1212,7 @@ fn asked_kind<C: WithPool>(c: &C, provider: &str, id: &str) -> Result<ModelKind,
         return Err(Error::new(
             Code::Unavailable,
             format!(
-                "what {provider}:{id} is is not said, and only the runner that shares it can ask"
+                "what {provider}:{id} is is not said, and only the worker that shares it can ask"
             ),
         ));
     };
@@ -1334,7 +1334,7 @@ fn share<C: WithPool>(c: &C, given: &str, on: bool, change: Change) -> Result<Va
         )
     {
         return Err(Error::invalid(format!(
-            "{} is not of an {OPENAI_COMPATIBLE_API} provider of the runner's own, the one kind a runner shares",
+            "{} is not of an {OPENAI_COMPATIBLE_API} provider of the worker's own, the one kind a worker shares",
             model.name()
         ))
         .on("model"));

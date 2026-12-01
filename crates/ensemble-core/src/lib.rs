@@ -1,7 +1,7 @@
 //! What every other part of Ensemble shares: the error vocabulary (`port`), the
 //! per-user state directory (`state`), the working folder and what a run changed
 //! in it (`workspace`), the record of runs (`records`), the lock that keeps one
-//! worker per directory (`lock`), dates in UTC (`time`), and the async runtime
+//! process per directory (`lock`), dates in UTC (`time`), and the async runtime
 //! with its bridges to code that blocks (`runtime`).
 
 pub mod lock;

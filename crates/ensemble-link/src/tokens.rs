@@ -1,6 +1,6 @@
-//! How a runner names the hub a token is for: its URL, the same however it
-//! is written. The runner keeps its tokens in its database
-//! (`ensemble_runner::kept`).
+//! How a worker names the hub a token is for: its URL, the same however it
+//! is written. The worker keeps its tokens in its database
+//! (`ensemble_worker::kept`).
 
 /// A hub URL as tokens are kept by: without a trailing `/`.
 pub fn normal(url: &str) -> String {

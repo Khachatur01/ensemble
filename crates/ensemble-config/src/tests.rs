@@ -7,15 +7,15 @@ fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The providers runners in these tests have.
-const RUNNER_BACKENDS: &str = r#"
+/// The providers workers in these tests have.
+const WORKER_BACKENDS: &str = r#"
       openai-local: { type: openai-compatible-api, base_url: "http://127.0.0.1:8000/v1", api_key_env: OPENAI_LOCAL_API_KEY, timeout_seconds: 600, max_concurrent: 1 }
       openai-remote: { type: openai-compatible-api, base_url: "http://10.10.10.5:8000/v1", api_key_env: OPENAI_REMOTE_API_KEY, timeout_seconds: 300, max_concurrent: 1 }
       home: { type: openai-compatible-api, base_url: "http://127.0.0.1:1/v1", timeout_seconds: 5, max_concurrent: 1 }
       claude-api: { type: anthropic-api, base_url: "https://api.anthropic.com/", api_key_env: ANTHROPIC_API_KEY, timeout_seconds: 90, max_concurrent: 1 }
 "#;
 
-/// Why a runner was refused: serde would not read its providers, or they
+/// Why a worker was refused: serde would not read its providers, or they
 /// do not resolve.
 #[derive(Debug)]
 enum Refused {
@@ -23,43 +23,43 @@ enum Refused {
     Invalid(Vec<String>),
 }
 
-/// A runner without a hub whose providers are `providers`, the lines of a YAML
+/// A worker without a hub whose providers are `providers`, the lines of a YAML
 /// mapping indented six spaces, or `{}`, its keys read from `env`.
-fn runner_on(providers: &str, env: &dyn Env) -> Result<Runner, Refused> {
+fn worker_on(providers: &str, env: &dyn Env) -> Result<Worker, Refused> {
     let providers: BTreeMap<String, ProviderSetting> =
         serde_norway::from_str(providers).map_err(|e| Refused::Syntax(e.to_string()))?;
-    RunnerSettings {
+    WorkerSettings {
         ann_pool: AnnPoolSetting {
             providers,
             models: Vec::new(),
         },
-        ..RunnerSettings::starting("laptop", "/code")
+        ..WorkerSettings::starting("laptop", "/code")
     }
-    .resolve(&ensemble_core::state::RunnerDir::new("/r"), env)
+    .resolve(&ensemble_core::state::WorkerDir::new("/r"), env)
     .map_err(|ConfigError::Invalid { problems, .. }| Refused::Invalid(problems))
 }
 
-/// The problems of the runner whose providers are `providers`.
-fn runner_problems(providers: &str) -> String {
-    match runner_on(providers, &env(&[])).unwrap_err() {
+/// The problems of the worker whose providers are `providers`.
+fn worker_problems(providers: &str) -> String {
+    match worker_on(providers, &env(&[])).unwrap_err() {
         Refused::Invalid(problems) => problems.join("\n"),
         other => panic!("expected Invalid, got: {other:?}"),
     }
 }
 
-/// The message of the runner whose providers serde refuses.
-fn runner_refusal(providers: &str) -> String {
-    match runner_on(providers, &env(&[])).unwrap_err() {
+/// The message of the worker whose providers serde refuses.
+fn worker_refusal(providers: &str) -> String {
+    match worker_on(providers, &env(&[])).unwrap_err() {
         Refused::Syntax(detail) => detail,
         other => panic!("expected Syntax, got: {other:?}"),
     }
 }
 
 #[test]
-fn the_base_url_is_the_one_written_in_the_runner() {
+fn the_base_url_is_the_one_written_in_the_worker() {
     // No variable overrides it: the file is the whole truth.
-    let r = runner_on(
-        RUNNER_BACKENDS,
+    let r = worker_on(
+        WORKER_BACKENDS,
         &env(&[("OPENAI_LOCAL_BASE_URL", "http://192.168.1.9:9000/v1")]),
     )
     .unwrap();
@@ -71,8 +71,8 @@ fn the_base_url_is_the_one_written_in_the_runner() {
 
 #[test]
 fn api_keys_are_read_from_the_environment_never_the_file() {
-    let r = runner_on(
-        RUNNER_BACKENDS,
+    let r = worker_on(
+        WORKER_BACKENDS,
         &env(&[("OPENAI_LOCAL_API_KEY", "sk-secret")]),
     )
     .unwrap();
@@ -88,7 +88,7 @@ fn api_keys_are_read_from_the_environment_never_the_file() {
 
 #[test]
 fn an_inline_api_key_is_refused_by_name() {
-    let detail = runner_refusal(
+    let detail = worker_refusal(
         "      x: { type: openai-compatible-api, base_url: \"http://127.0.0.1:1/v1\", timeout_seconds: 5, api_key: sk-oops }",
     );
     assert!(
@@ -103,7 +103,7 @@ fn the_removed_url_settings_are_unknown() {
         "base_url_env: U",
         "base_url_default: \"http://127.0.0.1:1/v1\"",
     ] {
-        let detail = runner_refusal(&format!(
+        let detail = worker_refusal(&format!(
             "      x: {{ type: openai-compatible-api, base_url: \"http://127.0.0.1:1/v1\", timeout_seconds: 5, {key} }}"
         ));
         assert!(detail.contains("unknown field"), "{detail}");
@@ -112,14 +112,14 @@ fn the_removed_url_settings_are_unknown() {
 
 #[test]
 fn an_unknown_source_type_lists_the_known_ones() {
-    let detail = runner_refusal("      x: { type: ollama }");
+    let detail = worker_refusal("      x: { type: ollama }");
     assert!(detail.contains("ollama"), "{detail}");
     assert!(detail.contains(OPENAI_COMPATIBLE_API), "{detail}");
 }
 
 #[test]
 fn a_base_url_without_a_scheme_or_a_zero_timeout_is_refused() {
-    let said = runner_problems(
+    let said = worker_problems(
         "      x: { type: openai-compatible-api, base_url: \"127.0.0.1:8000/v1\", timeout_seconds: 0, max_concurrent: 1 }",
     );
     for wanted in [
@@ -132,7 +132,7 @@ fn a_base_url_without_a_scheme_or_a_zero_timeout_is_refused() {
 
 #[test]
 fn trailing_slashes_are_normalised_away() {
-    let r = runner_on(
+    let r = worker_on(
         "      x: { type: openai-compatible-api, base_url: \"http://127.0.0.1:8000/v1/\", timeout_seconds: 5, max_concurrent: 1 }",
         &env(&[]),
     )
@@ -157,9 +157,9 @@ fn llm() -> ModelKind {
     }
 }
 
-/// An LLM of a runner's pool, as a test adds it: answering alone in 2048
+/// An LLM of a worker's pool, as a test adds it: answering alone in 2048
 /// tokens at most.
-fn runner_llm() -> ModelKind {
+fn worker_llm() -> ModelKind {
     ModelKind::Llm {
         tier: Tier::Medium,
         context_window: None,
@@ -423,12 +423,12 @@ fn a_tracker_integration_names_its_folder_and_label_and_each_its_own_folder() {
 }
 
 #[test]
-fn a_hub_reaches_the_models_a_runner_shares_as_that_runner_names_them() {
+fn a_hub_reaches_the_models_a_worker_shares_as_that_worker_names_them() {
     let mut hub = hub_settings();
     hub.ann_pool.providers.insert(
         "gpu".into(),
-        ProviderSetting::Runner {
-            runner: "ana/gpu-box".into(),
+        ProviderSetting::Worker {
+            worker: "ana/gpu-box".into(),
         },
     );
     hub.ann_pool.add("gpu", "local:big", llm());
@@ -453,12 +453,12 @@ fn a_hub_reaches_the_models_a_runner_shares_as_that_runner_names_them() {
     );
     hub.ann_pool.providers.insert(
         "bad".into(),
-        ProviderSetting::Runner {
-            runner: "gpu-box".into(),
+        ProviderSetting::Worker {
+            worker: "gpu-box".into(),
         },
     );
     assert!(
-        hub_problems(&hub).contains("ann_pool.providers.bad.runner: 'gpu-box' must be a runner")
+        hub_problems(&hub).contains("ann_pool.providers.bad.worker: 'gpu-box' must be a worker")
     );
 }
 
@@ -496,31 +496,31 @@ fn settings_are_written_as_json_and_an_unknown_one_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// A runner's settings
+// A worker's settings
 // ---------------------------------------------------------------------------
 
-fn runner_with(edit: impl FnOnce(&mut RunnerSettings)) -> Result<Runner, ConfigError> {
-    let mut runner = RunnerSettings::starting("laptop", "~/ensemble");
-    edit(&mut runner);
-    runner.resolve(
-        &ensemble_core::state::RunnerDir::new("/home/ana/.local/state/ensemble/runner"),
+fn worker_with(edit: impl FnOnce(&mut WorkerSettings)) -> Result<Worker, ConfigError> {
+    let mut worker = WorkerSettings::starting("laptop", "~/ensemble");
+    edit(&mut worker);
+    worker.resolve(
+        &ensemble_core::state::WorkerDir::new("/home/ana/.local/state/ensemble/worker"),
         &env(&[]),
     )
 }
 
 #[test]
-fn a_new_runner_works_in_its_workspace_and_loads() {
-    let r = runner_with(|_| {}).unwrap();
+fn a_new_worker_works_in_its_workspace_and_loads() {
+    let r = worker_with(|_| {}).unwrap();
     assert_eq!(r.name, "laptop");
     assert!(r.workspace.ends_with("ensemble") && r.hub.is_none());
     assert!(r.llm.direct.is_empty() && r.llm.models.is_empty());
-    let relative = runner_with(|r| r.workspace = "work".into()).unwrap();
+    let relative = worker_with(|r| r.workspace = "work".into()).unwrap();
     assert_eq!(
         relative.workspace,
-        Path::new("/home/ana/.local/state/ensemble/runner/work"),
-        "a relative path is in the runner's folder"
+        Path::new("/home/ana/.local/state/ensemble/worker/work"),
+        "a relative path is in the worker's folder"
     );
-    let said = runner_with(|r| {
+    let said = worker_with(|r| {
         r.name = "a b".into();
         r.hub = Some("https://hub".into());
     })
@@ -534,8 +534,8 @@ fn a_new_runner_works_in_its_workspace_and_loads() {
 }
 
 #[test]
-fn a_new_runner_has_no_harness_and_one_added_is_checked() {
-    let r = runner_with(|_| {}).unwrap();
+fn a_new_worker_has_no_harness_and_one_added_is_checked() {
+    let r = worker_with(|_| {}).unwrap();
     assert!(r.harnesses.each().is_empty(), "only what a person adds");
     let cli = |command: &str, max_seconds, max_concurrent| CliHarness {
         missing: false,
@@ -545,7 +545,7 @@ fn a_new_runner_has_no_harness_and_one_added_is_checked() {
         max_concurrent,
         models: Vec::new(),
     };
-    let r = runner_with(|r| {
+    let r = worker_with(|r| {
         r.harnesses.claude_code = Some(CliHarness {
             models: vec![HarnessModel {
                 id: "sonnet".into(),
@@ -578,7 +578,7 @@ fn a_new_runner_has_no_harness_and_one_added_is_checked() {
         r.harnesses.get(HarnessKind::Builtin).unwrap().max_tokens,
         Some(4000)
     );
-    let said = runner_with(|r| {
+    let said = worker_with(|r| {
         r.harnesses.codex = Some(cli("codex", 0, 1));
         r.harnesses.builtin = Some(BuiltinHarness {
             max_seconds: 1800,
@@ -625,8 +625,8 @@ fn a_new_runner_has_no_harness_and_one_added_is_checked() {
 }
 
 #[test]
-fn a_runners_llm_answers_alone_in_as_many_tokens_as_a_person_said_and_a_hubs_in_none() {
-    let said = runner_with(|r| {
+fn a_workers_llm_answers_alone_in_as_many_tokens_as_a_person_said_and_a_hubs_in_none() {
+    let said = worker_with(|r| {
         r.ann_pool.providers.insert("local".into(), server(1));
         r.ann_pool.add("local", "unsaid", llm());
         r.ann_pool.add(
@@ -649,7 +649,7 @@ fn a_runners_llm_answers_alone_in_as_many_tokens_as_a_person_said_and_a_hubs_in_
                 max_answer_tokens: Some(4096),
             },
         );
-        r.ann_pool.add("local", "said", runner_llm());
+        r.ann_pool.add("local", "said", worker_llm());
     })
     .unwrap_err()
     .to_string();
@@ -663,7 +663,7 @@ fn a_runners_llm_answers_alone_in_as_many_tokens_as_a_person_said_and_a_hubs_in_
     assert!(!said.contains("local:said"), "{said}");
 
     let mut hub = hub_settings();
-    hub.ann_pool.add("local", "alone", runner_llm());
+    hub.ann_pool.add("local", "alone", worker_llm());
     assert!(
         hub_problems(&hub)
             .contains("ann_pool.models.local:alone: the hub's pool takes no `max_answer_tokens`"),
@@ -673,26 +673,26 @@ fn a_runners_llm_answers_alone_in_as_many_tokens_as_a_person_said_and_a_hubs_in_
 }
 
 #[test]
-fn a_runner_shares_models_of_its_openai_compatible_servers_and_reaches_others_through_its_hub() {
+fn a_worker_shares_models_of_its_openai_compatible_servers_and_reaches_others_through_its_hub() {
     let claude = ProviderSetting::Anthropic {
         base_url: "https://api.anthropic.com".into(),
         api_key_env: None,
         timeout_seconds: 5,
         max_concurrent: 2,
     };
-    let gpu = ProviderSetting::Runner {
-        runner: "kim/gpu-box".into(),
+    let gpu = ProviderSetting::Worker {
+        worker: "kim/gpu-box".into(),
     };
-    let pool = |r: &mut RunnerSettings| {
+    let pool = |r: &mut WorkerSettings| {
         r.ann_pool.providers.insert("local".into(), server(1));
         r.ann_pool.providers.insert("claude".into(), claude.clone());
         r.ann_pool.providers.insert("gpu".into(), gpu.clone());
-        r.ann_pool.add("local", "small", runner_llm());
-        r.ann_pool.add("local", "other", runner_llm());
-        r.ann_pool.add("claude", "haiku", runner_llm());
+        r.ann_pool.add("local", "small", worker_llm());
+        r.ann_pool.add("local", "other", worker_llm());
+        r.ann_pool.add("claude", "haiku", worker_llm());
         r.ann_pool.model_mut("local", "small").unwrap().shared = true;
     };
-    let r = runner_with(|r| {
+    let r = worker_with(|r| {
         r.hub = Some("ws://127.0.0.1:7700".into());
         pool(r);
     })
@@ -715,16 +715,16 @@ fn a_runner_shares_models_of_its_openai_compatible_servers_and_reaches_others_th
         2,
         "gpu only while it is relayed"
     );
-    let said = runner_with(|r| {
+    let said = worker_with(|r| {
         pool(r);
         r.ann_pool.model_mut("claude", "haiku").unwrap().shared = true;
     })
     .unwrap_err()
     .to_string();
     for wanted in [
-        "ann_pool.models.claude:haiku: is shared, and only a model of an openai-compatible-api provider of the runner's own may be",
-        "ann_pool: a runner shares its models through a hub, and it names no hub",
-        "ann_pool: a provider that is another runner is reached through a hub",
+        "ann_pool.models.claude:haiku: is shared, and only a model of an openai-compatible-api provider of the worker's own may be",
+        "ann_pool: a worker shares its models through a hub, and it names no hub",
+        "ann_pool: a provider that is another worker is reached through a hub",
     ] {
         assert!(said.contains(wanted), "{wanted}: {said}");
     }

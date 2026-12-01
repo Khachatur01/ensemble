@@ -1,6 +1,6 @@
 //! The crates of the workspace depend on each other in one direction only, so a
 //! later module (memory, the hub, the link) is added as a crate on top, never
-//! woven back into one below; and the runner is built of none of the hub's
+//! woven back into one below; and the worker is built of none of the hub's
 //! own: it shares only the store of settings and sealed keys.
 //! This reads each crate's `Cargo.toml` rather than asking cargo, so it needs
 //! nothing but the files.
@@ -18,11 +18,11 @@ const ORDER: [&str; 11] = [
     "ensemble-link",
     "ensemble-agents",
     "ensemble-tasks",
-    "ensemble-runner",
+    "ensemble-worker",
     "ensemble-hub",
 ];
 
-/// The crates only the hub has, which the runner never builds, by itself or
+/// The crates only the hub has, which the worker never builds, by itself or
 /// through another crate: the hub and its knowledge. The store, where both
 /// keep their settings and sealed keys, they share.
 const HUB_ONLY: [&str; 2] = ["ensemble-hub", "ensemble-knowledge"];
@@ -79,13 +79,13 @@ fn every_crate_depends_only_on_crates_below_it() {
 }
 
 #[test]
-fn the_runner_depends_on_nothing_of_the_hub() {
+fn the_worker_depends_on_nothing_of_the_hub() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = |name: &str| {
         std::fs::read_to_string(root.join("crates").join(name).join("Cargo.toml")).unwrap()
     };
-    // Every workspace crate the runner depends on, through any other.
-    let mut reached = vec!["ensemble-runner".to_string()];
+    // Every workspace crate the worker depends on, through any other.
+    let mut reached = vec!["ensemble-worker".to_string()];
     let mut at = 0;
     while at < reached.len() {
         for dependency in ensemble_dependencies(&manifest(&reached[at])) {
@@ -98,7 +98,7 @@ fn the_runner_depends_on_nothing_of_the_hub() {
     for name in &reached {
         assert!(
             !HUB_ONLY.contains(&name.as_str()),
-            "the runner depends on {name}, which only the hub has: {reached:?}"
+            "the worker depends on {name}, which only the hub has: {reached:?}"
         );
     }
 }

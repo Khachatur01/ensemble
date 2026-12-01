@@ -138,11 +138,11 @@ pub fn Home() -> Element {
             if me.can("tasks") {
                 Link { class: "card", to: Route::Projects {},
                     h2 { "Tasks" }
-                    p { "What your runners work on, by project." }
+                    p { "What your workers work on, by project." }
                 }
-                Link { class: "card", to: Route::Runners {},
-                    h2 { "Runners" }
-                    p { "The runners connected now that work for you, and what each runs tasks on." }
+                Link { class: "card", to: Route::Workers {},
+                    h2 { "Workers" }
+                    p { "The workers connected now that work for you, and what each runs tasks on." }
                 }
             }
             if me.can("recall") || me.can("share") {
@@ -206,11 +206,11 @@ fn gate_labels() -> Vec<(String, String)> {
     ]
 }
 
-/// How many runs go on on a runner's `harness`, of how many it takes:
+/// How many runs go on on a worker's `harness`, of how many it takes:
 /// ` (1 of 2 running)`.
-fn runs(runner: &Value, harness: &Value) -> String {
+fn runs(worker: &Value, harness: &Value) -> String {
     let name = text(harness, "harness");
-    let going = runner["busy"]["harnesses"][&name].as_u64().unwrap_or(0);
+    let going = worker["busy"]["harnesses"][&name].as_u64().unwrap_or(0);
     match harness["max_concurrent"].as_u64() {
         Some(most) => format!(" ({going} of {most} running)"),
         None => String::new(),
@@ -218,7 +218,7 @@ fn runs(runner: &Value, harness: &Value) -> String {
 }
 
 /// A model a harness drives: `local:qwen3.5:9b (medium): strong at Rust`.
-fn worker(model: &Value) -> String {
+fn assignment(model: &Value) -> String {
     let said = format!("{} ({})", text(model, "model"), text(model, "tier"));
     match model["abilities"].as_str() {
         Some(abilities) => format!("{said}: {abilities}"),
@@ -280,39 +280,39 @@ fn status(task: &Value) -> String {
     }
     match (task["status"].as_str(), task["pick"]["state"].as_str()) {
         (Some(s), _) => s.to_string(),
-        (None, Some("needs_choice")) => "choose its worker".into(),
+        (None, Some("needs_choice")) => "choose its assignment".into(),
         (None, Some("offered")) => "offered".into(),
         _ => "waiting".into(),
     }
 }
 
-/// The harness of a worker that is a model alone, answering in one reply.
+/// The harness of an assignment that is a model alone, answering in one reply.
 const ALONE: &str = "alone";
 
-/// Where choosing the worker of a task that has not ended stands, in words.
+/// Where choosing the assignment of a task that has not ended stands, in words.
 fn pick_said(task: &Value) -> Option<String> {
     let pick = &task["pick"];
-    let worker = |w: &Value| {
+    let assignment = |w: &Value| {
         if text(w, "harness") == ALONE {
-            format!("{} alone on {}", text(w, "model"), text(w, "runner"))
+            format!("{} alone on {}", text(w, "model"), text(w, "worker"))
         } else {
             format!(
                 "{} on {} on {}",
                 text(w, "harness"),
                 text(w, "model"),
-                text(w, "runner")
+                text(w, "worker")
             )
         }
     };
     Some(match pick["state"].as_str()? {
         "undecided" => match pick["why"].as_str() {
-            Some(why) => format!("Its worker is not chosen yet: {why}."),
-            None => "The hub's decision model is to choose its worker.".into(),
+            Some(why) => format!("Its assignment is not chosen yet: {why}."),
+            None => "The hub's decision model is to choose its assignment.".into(),
         },
-        "decided" => "Its worker is chosen; it waits for one to be free.".into(),
-        "offered" => format!("It is offered to {}.", worker(&pick["worker"])),
+        "decided" => "Its assignment is chosen; it waits for one to be free.".into(),
+        "offered" => format!("It is offered to {}.", assignment(&pick["assignment"])),
         "needs_choice" => format!(
-            "The decision model was not sure ({}): choose its worker.",
+            "The decision model was not sure ({}): choose its assignment.",
             text(pick, "why")
         ),
         _ => return None,
@@ -410,9 +410,9 @@ pub fn TaskPage(project: String, id: String) -> Element {
                 .into_iter()
                 .flatten()
                 .map(|r| {
-                    let w = &r["worker"];
+                    let w = &r["assignment"];
                     (
-                        text(w, "runner"),
+                        text(w, "worker"),
                         text(w, "harness"),
                         text(w, "model"),
                         format!("{:.2}", r["probability"].as_f64().unwrap_or(0.0)),
@@ -441,11 +441,11 @@ pub fn TaskPage(project: String, id: String) -> Element {
                     section { class: "panel notice",
                         p { {pick_said(shown).unwrap_or_default()} }
                         table {
-                            thead { tr { th { "Runner" } th { "Harness" } th { "Model" } th { "Likely" } th {} } }
+                            thead { tr { th { "Worker" } th { "Harness" } th { "Model" } th { "Likely" } th {} } }
                             tbody {
-                                for (runner, harness, model, p) in ranked {
-                                    tr { key: "{runner}/{harness}/{model}",
-                                        td { "{runner}" }
+                                for (worker, harness, model, p) in ranked {
+                                    tr { key: "{worker}/{harness}/{model}",
+                                        td { "{worker}" }
                                         td { if harness == ALONE { "none: the model alone" } else { "{harness}" } }
                                         td { code { "{model}" } }
                                         td { "{p}" }
@@ -454,7 +454,7 @@ pub fn TaskPage(project: String, id: String) -> Element {
                                                 op: "task.choose",
                                                 fixed: {
                                                     let mut f = on_task.clone();
-                                                    f.push(("runner".to_string(), json!(runner)));
+                                                    f.push(("worker".to_string(), json!(worker)));
                                                     f.push(("harness".to_string(), json!(harness)));
                                                     f.push(("model".to_string(), json!(model)));
                                                     f
@@ -474,7 +474,7 @@ pub fn TaskPage(project: String, id: String) -> Element {
                     section { class: "panel notice",
                         p {
                             strong { "Someone else wrote its gate. " }
-                            "Your runners run `{text(&ticket[\"gate\"], \"command\")}` on your computers once you confirm it; change or clear it below instead if you would rather."
+                            "Your workers run `{text(&ticket[\"gate\"], \"command\")}` on your computers once you confirm it; change or clear it below instead if you would rather."
                         }
                         OpForm {
                             op: "task.confirm-gate",
@@ -517,7 +517,7 @@ pub fn TaskPage(project: String, id: String) -> Element {
                         }
                         section { class: "panel",
                             h2 { "Give it to someone" }
-                            p { class: "muted", "Their runners take it, once they confirm its gate. Not while it runs." }
+                            p { class: "muted", "Their workers take it, once they confirm its gate. Not while it runs." }
                             OpForm {
                                 op: "task.reassign",
                                 fixed: on_task.clone(),
@@ -529,7 +529,7 @@ pub fn TaskPage(project: String, id: String) -> Element {
                         }
                         section { class: "panel",
                             h2 { "Cancel it" }
-                            p { class: "muted", "Before it starts; or its runner stops it." }
+                            p { class: "muted", "Before it starts; or its worker stops it." }
                             OpForm {
                                 op: "task.cancel",
                                 fixed: on_task.clone(),
@@ -551,44 +551,44 @@ pub fn TaskPage(project: String, id: String) -> Element {
 }
 
 #[component]
-pub fn Runners() -> Element {
-    let runners = use_op("runner.list");
+pub fn Workers() -> Element {
+    let workers = use_op("worker.list");
     rsx! {
-        h1 { "Runners" }
-        {loaded(&runners.read(), |out| {
-            let list = out["runners"].as_array().cloned().unwrap_or_default();
+        h1 { "Workers" }
+        {loaded(&workers.read(), |out| {
+            let list = out["workers"].as_array().cloned().unwrap_or_default();
             rsx! {
                 if list.is_empty() {
                     p { class: "muted",
-                        "No runner that works for you is connected. On a computer that should work: "
-                        code { "ensemble-runner join <hub> <code>" }
+                        "No worker that works for you is connected. On a computer that should work: "
+                        code { "ensemble-worker join <hub> <code>" }
                         ", with a code from "
                         Link { to: Route::Account {}, "your account" }
                         "."
                     }
                 }
-                for runner in list {
-                    section { class: "card", key: "{text(&runner, \"runner\")}",
-                        h2 { "{text(&runner, \"runner\")}" }
-                        if runner["harnesses"].as_array().is_none_or(|h| h.is_empty())
-                            && runner["alone"].as_array().is_none_or(|a| a.is_empty())
+                for worker in list {
+                    section { class: "card", key: "{text(&worker, \"worker\")}",
+                        h2 { "{text(&worker, \"worker\")}" }
+                        if worker["harnesses"].as_array().is_none_or(|h| h.is_empty())
+                            && worker["alone"].as_array().is_none_or(|a| a.is_empty())
                         {
                             p { class: "muted", "It runs no task: it has no harness with a model it can drive, and no LLM in its ANN pool." }
                         }
                         ul {
-                            for harness in runner["harnesses"].as_array().cloned().unwrap_or_default() {
+                            for harness in worker["harnesses"].as_array().cloned().unwrap_or_default() {
                                 li { key: "{text(&harness, \"harness\")}",
                                     strong { "{text(&harness, \"harness\")}" }
-                                    {runs(&runner, &harness)}
+                                    {runs(&worker, &harness)}
                                     " on "
-                                    {harness["models"].as_array().cloned().unwrap_or_default().iter().map(worker).collect::<Vec<_>>().join(", ")}
+                                    {harness["models"].as_array().cloned().unwrap_or_default().iter().map(assignment).collect::<Vec<_>>().join(", ")}
                                 }
                             }
-                            if let Some(alone) = runner["alone"].as_array().filter(|a| !a.is_empty()) {
+                            if let Some(alone) = worker["alone"].as_array().filter(|a| !a.is_empty()) {
                                 li {
                                     strong { "answering alone" }
                                     ", for a task that only needs an answer: "
-                                    {alone.iter().map(worker).collect::<Vec<_>>().join(", ")}
+                                    {alone.iter().map(assignment).collect::<Vec<_>>().join(", ")}
                                 }
                             }
                         }
@@ -653,7 +653,7 @@ pub fn Account() -> Element {
         }
         h2 { "Access tokens" }
         p { class: "muted",
-            "For your agents (as the API key of the hub's MCP), runners and scripts. Each is shown once."
+            "For your agents (as the API key of the hub's MCP), workers and scripts. Each is shown once."
         }
         {loaded(&tokens.read(), |out| {
             let list = out["tokens"].as_array().cloned().unwrap_or_default();
@@ -685,7 +685,7 @@ pub fn Account() -> Element {
             }
             section { class: "panel",
                 h3 { "Join code" }
-                p { class: "muted", "Signs one client in, such as a runner, within 24 hours." }
+                p { class: "muted", "Signs one client in, such as a worker, within 24 hours." }
                 OpForm { op: "me.join-code", submit: "Make a join code" }
             }
         }
@@ -940,7 +940,7 @@ pub fn UserPage(name: String) -> Element {
                         }
                         section { class: "panel",
                             h3 { "Sign a client in" }
-                            p { class: "muted", "A token, or a join code for a runner. Each is shown once." }
+                            p { class: "muted", "A token, or a join code for a worker. Each is shown once." }
                             OpForm { op: "user.token", fixed: named.clone(), submit: "Make a token", on_done: move |_| user.restart() }
                             OpForm { op: "user.join-code", fixed: named.clone(), submit: "Make a join code" }
                         }
@@ -955,7 +955,7 @@ pub fn UserPage(name: String) -> Element {
                                 fixed: named.clone(),
                                 submit: "Revoke every token",
                                 danger: true,
-                                confirm: "Revoke all {name}'s tokens? Their agents and runners are signed out.",
+                                confirm: "Revoke all {name}'s tokens? Their agents and workers are signed out.",
                                 on_done: move |_| user.restart(),
                             }
                         }

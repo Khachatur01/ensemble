@@ -1,9 +1,9 @@
-//! A runner's worker (`ensemble_tasks::queue`) running the tasks this hub
+//! A worker's repository loop (`ensemble_tasks::queue`) running the tasks this hub
 //! keeps ([`DbBoard`]): claimed, renewed, ended, asked and cancelled as a
-//! runner does, each in a worktree of its own, on OpenCode run as a
+//! worker does, each in a worktree of its own, on OpenCode run as a
 //! stand-in script on the model the hub offers each task on. No decision
 //! model is asked here: every task that may be chosen for is offered to
-//! the runner's one worker, as the hub would.
+//! the worker's one assignment, as the hub would.
 
 use ensemble_agents::means::Means;
 use ensemble_agents::router::Ensemble;
@@ -14,15 +14,15 @@ use ensemble_hub::board::DbBoard;
 use ensemble_tasks::board::End;
 use ensemble_tasks::queue::Queue;
 use ensemble_tasks::runs::Runs;
-use ensemble_tasks::tasks::{Gate, Outcome, Pick, Status, Task, Ticket, Worker};
+use ensemble_tasks::tasks::{Assignment, Gate, Outcome, Pick, Status, Task, Ticket};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// The runner every worker here runs as.
-const RUNNER: &str = "desk";
+/// The worker every assignment here runs as.
+const WORKER: &str = "desk";
 
 /// The tasks of the project whose state is in `state`, as its hub keeps them:
 /// ana's, in a database beside it.
@@ -54,7 +54,7 @@ fn text(t: &str) -> Value {
     json!({"type": "text", "part": {"text": t}})
 }
 
-/// The means of a runner whose one harness is OpenCode, run as `command`,
+/// The means of a worker whose one harness is OpenCode, run as `command`,
 /// `max_concurrent` at once, on a strong model of a local server.
 fn means(command: Option<String>, max_concurrent: u32) -> Arc<Means> {
     let harnesses = command
@@ -93,13 +93,13 @@ fn means(command: Option<String>, max_concurrent: u32) -> Arc<Means> {
     Arc::new(Means::new(harnesses, pool, backends))
 }
 
-/// A runner that runs `body` as OpenCode, in a fresh git repository.
-fn runner(body: &str) -> (Ensemble, TempDir) {
-    runner_with(body, 4)
+/// A worker that runs `body` as OpenCode, in a fresh git repository.
+fn worker(body: &str) -> (Ensemble, TempDir) {
+    worker_with(body, 4)
 }
 
-/// [`runner`], running at most `max_concurrent` at once.
-fn runner_with(body: &str, max_concurrent: u32) -> (Ensemble, TempDir) {
+/// [`worker`], running at most `max_concurrent` at once.
+fn worker_with(body: &str, max_concurrent: u32) -> (Ensemble, TempDir) {
     let tmp = TempDir::new();
     std::fs::create_dir_all(project(&tmp)).unwrap();
     repo(&project(&tmp));
@@ -143,38 +143,38 @@ fn board(tmp: &TempDir) -> DbBoard {
     board_at(&project(tmp).join(".ensemble"))
 }
 
-/// The runner's one worker: OpenCode on the local server's strong model.
-fn desk() -> Worker {
-    Worker {
-        runner: RUNNER.into(),
+/// The worker's one assignment: OpenCode on the local server's strong model.
+fn desk() -> Assignment {
+    Assignment {
+        worker: WORKER.into(),
         harness: "opencode".into(),
         model: "local:big".into(),
     }
 }
 
-/// Offer every task of `board` that is to be chosen for to the runner's one
-/// worker, unless the runner gave it back, as the hub would.
+/// Offer every task of `board` that is to be chosen for to the worker's one
+/// assignment, unless the worker gave it back, as the hub would.
 fn offer(board: &DbBoard) {
     for t in board.list().unwrap() {
         if t.status.is_none()
             && matches!(t.pick, Pick::Undecided { .. })
-            && !t.given_back.iter().any(|g| g.runner == RUNNER)
+            && !t.given_back.iter().any(|g| g.worker == WORKER)
         {
             let _ = board.put_on(t.id(), &desk());
         }
     }
 }
 
-/// Run the worker of `e`'s project, as a runner does, while `script` goes
+/// Run the loop of `e`'s project, as a worker does, while `script` goes
 /// on, the hub offering it what is to be chosen for; then close it, as when
-/// the runner stops, and wait for it to end.
+/// the worker stops, and wait for it to end.
 fn working(e: &Ensemble, script: impl FnOnce()) {
     let state = e.state_dir().unwrap();
-    let queue = Queue::new(e, Runs::new(&state), board_at(&state), RUNNER)
+    let queue = Queue::new(e, Runs::new(&state), board_at(&state), WORKER)
         .with_lease(Duration::from_secs(2));
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
-        let worker = s.spawn(|| ensemble_core::runtime::block_on(queue.work()));
+        let looping = s.spawn(|| ensemble_core::runtime::block_on(queue.work()));
         s.spawn(|| {
             while !done.load(Ordering::Relaxed) {
                 offer(&board_at(&state));
@@ -183,7 +183,7 @@ fn working(e: &Ensemble, script: impl FnOnce()) {
         });
         script();
         queue.close();
-        worker.join().unwrap();
+        looping.join().unwrap();
         done.store(true, Ordering::Relaxed);
     });
 }
@@ -271,7 +271,7 @@ fn sleeper() -> String {
 
 #[test]
 fn a_task_kept_on_the_hub_is_run_and_its_result_kept_there() {
-    let (e, tmp) = runner(&emit(&step(vec![text("found it")])));
+    let (e, tmp) = worker(&emit(&step(vec![text("found it")])));
     write_task(&tmp, "0001-look", "Find the parser.");
     working(&e, || {
         let result = ended(&tmp, "0001-look");
@@ -308,7 +308,7 @@ fn a_task_kept_on_the_hub_is_run_and_its_result_kept_there() {
 #[test]
 fn a_harness_runs_no_more_tasks_at_once_than_its_max_concurrent() {
     for (limit, expected) in [(1, ["alone", "alone"]), (2, ["alone", "overlap"])] {
-        let (e, tmp) = runner_with(BUSY, limit);
+        let (e, tmp) = worker_with(BUSY, limit);
         write_task(&tmp, "0001-a", "a");
         write_task(&tmp, "0002-b", "b");
         let mut got = Vec::new();
@@ -323,8 +323,8 @@ fn a_harness_runs_no_more_tasks_at_once_than_its_max_concurrent() {
 }
 
 #[test]
-fn closing_the_worker_interrupts_running_tasks_and_leaves_queued_ones() {
-    let (e, tmp) = runner_with(&sleeper(), 1);
+fn closing_the_loop_interrupts_running_tasks_and_leaves_queued_ones() {
+    let (e, tmp) = worker_with(&sleeper(), 1);
     write_task(&tmp, "0001-a", "a");
     write_task(&tmp, "0002-b", "b");
     let started = Instant::now();
@@ -339,17 +339,17 @@ fn closing_the_worker_interrupts_running_tasks_and_leaves_queued_ones() {
             .iter()
             .all(|t| t.status.is_none() && t.running_on.is_none())
     );
-    assert_eq!(tasks[0].interrupted_on.as_deref(), Some(RUNNER), "put back");
+    assert_eq!(tasks[0].interrupted_on.as_deref(), Some(WORKER), "put back");
     assert_eq!(tasks[1].interrupted_on, None, "never started");
 }
 
 #[test]
 fn a_cancelled_task_stops_and_an_ended_one_does_not_run_again() {
-    let (e, tmp) = runner_with(&sleeper(), 1);
+    let (e, tmp) = worker_with(&sleeper(), 1);
     write_task(&tmp, "0001-a", "a");
     write_task(&tmp, "0002-b", "b");
-    let laptop = Worker {
-        runner: "laptop".into(),
+    let laptop = Assignment {
+        worker: "laptop".into(),
         ..desk()
     };
     board(&tmp).put_on("0002-b", &laptop).unwrap();
@@ -384,7 +384,7 @@ fn a_cancelled_task_stops_and_an_ended_one_does_not_run_again() {
 
 #[test]
 fn a_task_starts_only_once_every_task_it_is_after_is_done() {
-    let (e, tmp) = runner(BUSY);
+    let (e, tmp) = worker(BUSY);
     write_task(&tmp, "0001-a", "a");
     add_task(
         &tmp,
@@ -409,7 +409,7 @@ fn a_gate_that_fails_sends_the_run_back_with_its_output() {
 if [ -e .tried ]; then touch done.txt; t=fixed; else touch .tried; t=first; fi
 printf '{"type":"text","part":{"text":"%s"}}\n' "$t"
 "#;
-    let (e, tmp) = runner(fixer);
+    let (e, tmp) = worker(fixer);
     let write = |id: &str, attempts: u32| {
         add_task(
             &tmp,
@@ -463,7 +463,7 @@ echo changed > a.txt
 touch done.txt
 printf '{"type":"text","part":{"text":"edited"}}\n'
 "#;
-    let (e, tmp) = runner(writer);
+    let (e, tmp) = worker(writer);
     std::fs::write(project(&tmp).join("a.txt"), "hello").unwrap();
     add_task(
         &tmp,
@@ -569,7 +569,7 @@ fn a_task_that_asks_waits_for_the_answer_and_goes_on_with_it() {
     let asker = r#"if printf '%s' "$*" | grep -q '### Answer'; then t="used the answer"; else t="NEEDS INPUT: Which parser?"; fi
 printf '{"type":"text","part":{"text":"%s"}}\n' "$t"
 "#;
-    let (e, tmp) = runner(asker);
+    let (e, tmp) = worker(asker);
     write_task(&tmp, "0001-look", "Find the parser.");
     working(&e, || {
         let question = until("a question", || task(&tmp, "0001-look").question);
@@ -594,7 +594,7 @@ printf '{"type":"text","part":{"text":"%s"}}\n' "$t"
 }
 
 #[test]
-fn a_runner_offered_a_worker_it_does_not_have_gives_the_task_back_saying_why() {
+fn a_worker_offered_an_assignment_it_does_not_have_gives_the_task_back_saying_why() {
     let tmp = TempDir::new();
     std::fs::create_dir_all(project(&tmp)).unwrap();
     repo(&project(&tmp));
@@ -606,7 +606,7 @@ fn a_runner_offered_a_worker_it_does_not_have_gives_the_task_back_saying_why() {
             task(&tmp, "0001-a")
                 .given_back
                 .into_iter()
-                .find(|g| g.runner == RUNNER)
+                .find(|g| g.worker == WORKER)
         });
     });
     let a = task(&tmp, "0001-a");
@@ -628,7 +628,7 @@ fn the_notes_kept_with_a_task_are_in_its_prompt_as_reference_data() {
         "printf '%s\\n' \"$@\" > ../asked.txt\n{}",
         emit(&step(vec![text("shipped")]))
     );
-    let (e, tmp) = runner(&body);
+    let (e, tmp) = worker(&body);
     add_task(
         &tmp,
         "0001-deploy",
@@ -653,12 +653,12 @@ fn the_notes_kept_with_a_task_are_in_its_prompt_as_reference_data() {
 }
 
 #[test]
-fn a_task_this_runner_gave_back_is_left_for_another() {
-    let (e, tmp) = runner(&emit(&step(vec![text("found it")])));
+fn a_task_this_worker_gave_back_is_left_for_another() {
+    let (e, tmp) = worker(&emit(&step(vec![text("found it")])));
     write_task(&tmp, "0001-given", "Look there.");
     write_task(&tmp, "0002-here", "Look here.");
     board(&tmp)
-        .give_back("0001-given", RUNNER, "cannot reach its repository")
+        .give_back("0001-given", WORKER, "cannot reach its repository")
         .unwrap();
     working(&e, || {
         ended(&tmp, "0002-here");
@@ -671,10 +671,10 @@ fn a_task_this_runner_gave_back_is_left_for_another() {
     );
 }
 
-/// The runner's local server's strong model, answering alone.
-fn big_alone() -> Worker {
-    Worker {
-        runner: RUNNER.into(),
+/// The worker's local server's strong model, answering alone.
+fn big_alone() -> Assignment {
+    Assignment {
+        worker: WORKER.into(),
         harness: ensemble_tasks::tasks::ALONE.into(),
         model: "local:big".into(),
     }
@@ -721,11 +721,11 @@ fn a_task_that_only_needs_an_answer_is_answered_by_a_model_alone_with_no_folder(
         gate,
         ..Ticket::default()
     };
-    let queue = Queue::new(&e, Runs::new(&state), board_at(&state), RUNNER)
+    let queue = Queue::new(&e, Runs::new(&state), board_at(&state), WORKER)
         .answers_only()
         .with_lease(Duration::from_secs(2));
     std::thread::scope(|s| {
-        let worker = s.spawn(|| ensemble_core::runtime::block_on(queue.work()));
+        let looping = s.spawn(|| ensemble_core::runtime::block_on(queue.work()));
         let first = board.add(&ticket("Explain the cart", None)).unwrap();
         board.put_on(&first, &big_alone()).unwrap();
         let done = until("the answer is kept", || {
@@ -768,7 +768,7 @@ fn a_task_that_only_needs_an_answer_is_answered_by_a_model_alone_with_no_folder(
         });
         assert!(given.why.contains("a task with a gate"), "{}", given.why);
         queue.close();
-        worker.join().unwrap();
+        looping.join().unwrap();
     });
     assert_eq!(server.requests.lock().unwrap().len(), 2);
 }

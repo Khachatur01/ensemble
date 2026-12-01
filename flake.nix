@@ -1,5 +1,5 @@
 {
-  description = "ensemble — an agentic development system: a hub of services and runners of computing power";
+  description = "ensemble — an agentic development system: a hub of services and workers of computing power";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -16,7 +16,7 @@
         let
           # One executable of the workspace, tested with the crates named in
           # `tests`. The two packages test the whole workspace between them,
-          # each crate once: the runner the crates it is built of, the hub
+          # each crate once: the worker the crates it is built of, the hub
           # its own and the end-to-end suite, which runs both executables.
           executable =
             {
@@ -102,11 +102,11 @@
               mainProgram = "ensemble-ui";
             };
           };
-          ensemble-runner = executable {
-            name = "ensemble-runner";
-            description = "This computer's Ensemble runner: it runs the tasks of a hub on its harnesses and models";
+          ensemble-worker = executable {
+            name = "ensemble-worker";
+            description = "This computer's Ensemble worker: it runs the tasks of a hub on its harnesses and models";
             tests = [
-              "ensemble-runner"
+              "ensemble-worker"
               "ensemble-tasks"
               "ensemble-agents"
               "ensemble-link"
@@ -118,7 +118,7 @@
           };
           ensemble-hub = executable {
             name = "ensemble-hub";
-            description = "An Ensemble hub: accounts, tasks, knowledge, MCP for client agents, and the link runners connect to";
+            description = "An Ensemble hub: accounts, tasks, knowledge, MCP for client agents, and the link workers connect to";
             tests = [
               "ensemble-hub"
               "ensemble-knowledge"
@@ -131,11 +131,11 @@
             name = "ensemble";
             paths = [
               ensemble-hub
-              ensemble-runner
+              ensemble-worker
             ];
             meta = {
-              description = "An agentic development system: a hub of services that client agents reach over MCP, and runners of computing power";
-              mainProgram = "ensemble-runner";
+              description = "An agentic development system: a hub of services that client agents reach over MCP, and workers of computing power";
+              mainProgram = "ensemble-worker";
             };
           };
         }
@@ -169,29 +169,29 @@
         in
         {
           ensemble-hub = app "ensemble-hub";
-          ensemble-runner = app "ensemble-runner";
+          ensemble-worker = app "ensemble-worker";
           ensemble-ui = app "ensemble-ui";
-          default = app "ensemble-runner";
+          default = app "ensemble-worker";
         }
       );
 
-      # A hub as a system service and this computer's runner as a user service,
-      # each run as the person it is for: `services.ensemble.{hub,runner}`;
+      # A hub as a system service and this computer's worker as a user service,
+      # each run as the person it is for: `services.ensemble.{hub,worker}`;
       # and, optionally, the web UI, `services.ensemble.ui`.
       # Their files are written in Nix, or made with `ensemble-hub` and
-      # `ensemble-runner`.
+      # `ensemble-worker`.
       nixosModules.default = import ./nix/nixos-module.nix { inherit self; };
-      # This computer's runner for one person, on Linux or macOS:
-      # `services.ensemble.runner`.
+      # This computer's worker for one person, on Linux or macOS:
+      # `services.ensemble.worker`.
       homeManagerModules.default = import ./nix/home-manager-module.nix { inherit self; };
 
       checks = forAll (
         pkgs:
         {
-          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) ensemble-hub ensemble-runner ensemble-ui;
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system}) ensemble-hub ensemble-worker ensemble-ui;
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          # The NixOS module evaluates, and makes the hub's and the runner's units.
+          # The NixOS module evaluates, and makes the hub's and the worker's units.
           nixos-module =
             let
               system = nixpkgs.lib.nixosSystem {
@@ -212,7 +212,7 @@
             in
             pkgs.linkFarm "ensemble-nixos-module" {
               "ensemble-hub.service" = system.config.systemd.user.units."ensemble-hub.service".unit;
-              "ensemble-runner.service" = system.config.systemd.user.units."ensemble-runner.service".unit;
+              "ensemble-worker.service" = system.config.systemd.user.units."ensemble-worker.service".unit;
               "ensemble-ui.service" = system.config.systemd.units."ensemble-ui.service".unit;
             };
         }

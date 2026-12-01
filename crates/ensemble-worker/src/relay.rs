@@ -1,17 +1,17 @@
-//! The runner's relay socket to its hub (`ensemble_link::relay`), beside its
-//! link. On it, the runner serves others' calls to the models it shares,
+//! The worker's relay socket to its hub (`ensemble_link::relay`), beside its
+//! link. On it, the worker serves others' calls to the models it shares,
 //! calling its own provider, and carries its agents' calls to the models of
-//! other runners it reaches through the hub (providers of type `runner`), which
+//! other workers it reaches through the hub (providers of type `worker`), which
 //! a loopback endpoint of its own serves them (`ensemble_link::loopback`).
-//! `ensemble-runner serve` keeps it when the runner names a hub and shares a
-//! model or reaches another runner there.
+//! `ensemble-worker serve` keeps it when the worker names a hub and shares a
+//! model or reaches another worker there.
 //!
 //! A shared model is asked only for what an agent needs of it: chats,
 //! completions and embeddings, never another path of its server nor another
 //! model of it.
 
 use ensemble_backends::models::Found;
-use ensemble_config::{BackendSettings, LlmBackend, Runner};
+use ensemble_config::{BackendSettings, LlmBackend, Worker};
 use ensemble_core::runtime;
 use ensemble_link::client::{Failure, Token, relay_socket};
 use ensemble_link::loopback::Opener;
@@ -36,12 +36,12 @@ const SERVED: [(&str, &str); 4] = [
     ("POST", "/embeddings"),
 ];
 
-/// A runner's relay socket, ready to connect.
+/// A worker's relay socket, ready to connect.
 pub struct Relay {
     url: String,
     token: Token,
     offer: Offer,
-    /// The runner's own providers it shares models of, by name, each with the
+    /// The worker's own providers it shares models of, by name, each with the
     /// ids of those models.
     shared: BTreeMap<String, (LlmBackend, Vec<String>)>,
     /// What is sent on the socket now; none while it is down.
@@ -55,12 +55,12 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// The relay of `runner`, reaching the hub at `url` with `token`, and
+    /// The relay of `worker`, reaching the hub at `url` with `token`, and
     /// again with the new one when it is replaced.
-    pub fn new(url: &str, token: Token, runner: &Runner) -> Relay {
+    pub fn new(url: &str, token: Token, worker: &Worker) -> Relay {
         let mut shared = BTreeMap::new();
         let mut providers = BTreeMap::new();
-        for s in runner.llm.shared() {
+        for s in worker.llm.shared() {
             let ids: Vec<String> = s.models.iter().map(|m| m.id.clone()).collect();
             providers.insert(
                 s.provider.name.clone(),
@@ -82,7 +82,7 @@ impl Relay {
             url: url.to_string(),
             token,
             offer: Offer {
-                name: runner.name.clone(),
+                name: worker.name.clone(),
                 providers,
             },
             shared,
@@ -167,7 +167,7 @@ impl Relay {
             say(&format!(
                 "sharing {} through the hub as {}",
                 names.join(", "),
-                answer["runner"].as_str().unwrap_or("?")
+                answer["worker"].as_str().unwrap_or("?")
             ));
         }
         let (outbox, mut sending) = unbounded_channel();
@@ -199,7 +199,7 @@ impl Relay {
             let _ = answer.send(Frame::error(
                 call,
                 UNAVAILABLE,
-                "this runner's relay to its hub broke",
+                "this worker's relay to its hub broke",
             ));
         }
         self.serving.lock().unwrap().clear();
@@ -231,7 +231,7 @@ impl Relay {
             }
             drop(answers);
             if gone && !ends {
-                // Whoever asked went away: the runner that serves it may stop.
+                // Whoever asked went away: the worker that serves it may stop.
                 self.send(Frame::Cancel { call });
             }
             return;
@@ -243,7 +243,7 @@ impl Relay {
                         call,
                         404,
                         format!(
-                            "this runner shares no model of a provider '{}'",
+                            "this worker shares no model of a provider '{}'",
                             open.provider
                         ),
                     ));
@@ -278,7 +278,7 @@ impl Relay {
         }
     }
 
-    /// Serve call `call` with this runner's provider `backend`, of which the models
+    /// Serve call `call` with this worker's provider `backend`, of which the models
     /// `ids` are shared: read its request as it comes, ask the provider for the
     /// one shared model it names, and send its answer back as it comes.
     async fn serve(
@@ -325,7 +325,7 @@ impl Relay {
                 call,
                 404,
                 format!(
-                    "this runner does not share {}:{}",
+                    "this worker does not share {}:{}",
                     backend.name,
                     named.unwrap_or_default()
                 ),
@@ -336,7 +336,7 @@ impl Relay {
             self.send(Frame::error(
                 call,
                 404,
-                "a runner shares models of OpenAI-compatible providers alone",
+                "a worker shares models of OpenAI-compatible providers alone",
             ));
             return;
         };
@@ -420,7 +420,7 @@ impl Relay {
     }
 }
 
-/// The calls of the runner's agents to models it reaches through the hub,
+/// The calls of the worker's agents to models it reaches through the hub,
 /// for its loopback endpoint.
 pub struct RelayOpener(pub Arc<Relay>);
 
@@ -437,15 +437,15 @@ impl Opener for RelayOpener {
             let _ = answer.send(Frame::error(
                 call,
                 UNAVAILABLE,
-                "this runner is not connected to its hub, which the model is reached through",
+                "this worker is not connected to its hub, which the model is reached through",
             ));
         }
         answers
     }
 }
 
-/// The models a runner shares, as the hub lists them, `[{provider, id, kind}]`:
-/// each as that runner names it, `<provider>:<id>`, and what it is.
+/// The models a worker shares, as the hub lists them, `[{provider, id, kind}]`:
+/// each as that worker names it, `<provider>:<id>`, and what it is.
 pub fn shared_models(listed: &Value) -> Vec<Found> {
     listed
         .as_array()

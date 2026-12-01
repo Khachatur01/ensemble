@@ -1,4 +1,4 @@
-//! Getting started: finding what is installed, writing this computer's runner,
+//! Getting started: finding what is installed, writing this computer's worker,
 //! and saying what is wrong and how to fix it. The pieces that touch nothing outside take
 //! what they need as arguments, so tests can run them without a terminal or a
 //! network.
@@ -153,14 +153,14 @@ pub fn not_added(harnesses: &HarnessesSetting) -> Vec<HarnessKind> {
         .collect()
 }
 
-/// The settings of a new runner: `name`, working for its owner in
+/// The settings of a new worker: `name`, working for its owner in
 /// `workspace`, offering nothing, with no harness and an empty pool, once
 /// they load.
-pub fn starting(name: &str, workspace: &str) -> Result<ensemble_config::RunnerSettings, String> {
-    let settings = ensemble_config::RunnerSettings::starting(name.trim(), workspace.trim());
+pub fn starting(name: &str, workspace: &str) -> Result<ensemble_config::WorkerSettings, String> {
+    let settings = ensemble_config::WorkerSettings::starting(name.trim(), workspace.trim());
     settings
         .resolve(
-            &ensemble_core::state::RunnerDir::new(""),
+            &ensemble_core::state::WorkerDir::new(""),
             &ensemble_config::SystemEnv,
         )
         .map_err(|e| e.to_string())?;
@@ -211,11 +211,11 @@ impl Finding {
     }
 }
 
-/// Checks that start nothing: the runner's harnesses, whether it has a pair
+/// Checks that start nothing: the worker's harnesses, whether it has a pair
 /// to run a task on, and whether its `workspace` holds a project.
-pub fn structure(runner: &ensemble_config::Runner, means: &Means) -> Vec<Finding> {
+pub fn structure(worker: &ensemble_config::Worker, means: &Means) -> Vec<Finding> {
     let mut out = Vec::new();
-    let added = runner.harnesses.each();
+    let added = worker.harnesses.each();
     for h in &added {
         let name = h.kind.as_str();
         if h.command.as_deref().is_some_and(|c| !found(c)) {
@@ -225,14 +225,14 @@ pub fn structure(runner: &ensemble_config::Runner, means: &Means) -> Vec<Finding
                     h.command.as_deref().unwrap_or_default()
                 ),
                 format!(
-                    "install it, or name it with `ensemble-runner harness set {name} --command <path>`, or `ensemble-runner harness remove {name}`"
+                    "install it, or name it with `ensemble-worker harness set {name} --command <path>`, or `ensemble-worker harness remove {name}`"
                 ),
             ));
         } else if logged_in(h.kind) == Some(false) {
             out.push(Finding::bad(
                 format!("{name}: its CLI is not logged in"),
                 format!(
-                    "log in with `{}`, or `ensemble-runner harness remove {name}`",
+                    "log in with `{}`, or `ensemble-worker harness remove {name}`",
                     h.command.as_deref().unwrap_or_default()
                 ),
             ));
@@ -240,20 +240,20 @@ pub fn structure(runner: &ensemble_config::Runner, means: &Means) -> Vec<Finding
         if h.kind.has_own_models() && h.models.is_empty() {
             out.push(Finding::bad(
                 format!("{name} drives no model: none of its vendor's is added to it"),
-                format!("add one with `ensemble-runner harness add-model {name} <model>`"),
+                format!("add one with `ensemble-worker harness add-model {name} <model>`"),
             ));
         }
     }
     let pairs = means.pairs();
     if pairs.is_empty() && added.is_empty() {
         out.push(Finding::note(
-            "the runner runs no task yet: it has no harness",
-            "add one with `ensemble-runner harness add <harness>`, and, for opencode or builtin, a model of the pool with `ensemble-runner model add <provider>:<model>`",
+            "the worker runs no task yet: it has no harness",
+            "add one with `ensemble-worker harness add <harness>`, and, for opencode or builtin, a model of the pool with `ensemble-worker model add <provider>:<model>`",
         ));
     } else if pairs.is_empty() {
         out.push(Finding::bad(
-            "the runner runs no task: no harness has a model it can drive",
-            "add a model of the pool with `ensemble-runner model add <provider>:<model>` for opencode or builtin, or one of its vendor's with `ensemble-runner harness add-model <harness> <model>` for claude-code or codex",
+            "the worker runs no task: no harness has a model it can drive",
+            "add a model of the pool with `ensemble-worker model add <provider>:<model>` for opencode or builtin, or one of its vendor's with `ensemble-worker harness add-model <harness> <model>` for claude-code or codex",
         ));
     } else {
         out.push(Finding::ok(format!(
@@ -265,7 +265,7 @@ pub fn structure(runner: &ensemble_config::Runner, means: &Means) -> Vec<Finding
                 .join(", ")
         )));
     }
-    let repositories = std::fs::read_dir(&runner.workspace)
+    let repositories = std::fs::read_dir(&worker.workspace)
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -277,9 +277,9 @@ pub fn structure(runner: &ensemble_config::Runner, means: &Means) -> Vec<Finding
         out.push(Finding::note(
             format!(
                 "the workspace {} holds no git repository yet",
-                runner.workspace.display()
+                worker.workspace.display()
             ),
-            "clone the repositories its tasks are for into it, or name each task's `repository` so the runner clones it",
+            "clone the repositories its tasks are for into it, or name each task's `repository` so the worker clones it",
         ));
     }
     out
@@ -309,7 +309,7 @@ pub fn providers(pool: &ensemble_config::AnnPool) -> Vec<Finding> {
                     out.push(Finding::bad(
                         format!("{name} does not serve {}", gone.join(", ")),
                         format!(
-                            "`ensemble-runner provider models {name}` lists what it serves; `ensemble-runner model remove` takes out what it no longer does"
+                            "`ensemble-worker provider models {name}` lists what it serves; `ensemble-worker model remove` takes out what it no longer does"
                         ),
                     ));
                 }
@@ -317,7 +317,7 @@ pub fn providers(pool: &ensemble_config::AnnPool) -> Vec<Finding> {
             Err(e) => out.push(Finding::bad(
                 format!("{name}: {e}"),
                 format!(
-                    "start the model server, or correct its address with `ensemble-runner provider`; until then no run takes a model of {name}"
+                    "start the model server, or correct its address with `ensemble-worker provider`; until then no run takes a model of {name}"
                 ),
             )),
         }
@@ -338,21 +338,21 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
-    fn a_new_runner_is_complete_and_loads() {
+    fn a_new_worker_is_complete_and_loads() {
         let settings = starting("desk-2", "/code").unwrap();
-        let runner = settings
-            .resolve(&ensemble_core::state::RunnerDir::new(""), &BTreeMap::new())
+        let worker = settings
+            .resolve(&ensemble_core::state::WorkerDir::new(""), &BTreeMap::new())
             .unwrap();
-        assert_eq!(runner.name, "desk-2");
-        assert_eq!(runner.workspace, Path::new("/code"));
-        assert!(runner.llm.direct.is_empty() && runner.llm.models.is_empty());
+        assert_eq!(worker.name, "desk-2");
+        assert_eq!(worker.workspace, Path::new("/code"));
+        assert!(worker.llm.direct.is_empty() && worker.llm.models.is_empty());
         assert!(starting("a/b", "/code").is_err(), "a name is checked");
         assert!(starting("desk", "").is_err(), "a workspace is needed");
     }
 
     #[test]
-    fn a_runner_with_nothing_to_run_a_task_on_is_told_how_to_fix_it() {
-        let mut settings = ensemble_config::RunnerSettings::starting("desk", "/nowhere");
+    fn a_worker_with_nothing_to_run_a_task_on_is_told_how_to_fix_it() {
+        let mut settings = ensemble_config::WorkerSettings::starting("desk", "/nowhere");
         settings.harnesses.codex = Some(ensemble_config::CliHarness {
             missing: true,
             command: "/nonexistent/codex".into(),
@@ -361,11 +361,11 @@ mod tests {
             max_concurrent: 1,
             models: Vec::new(),
         });
-        let runner = settings
-            .resolve(&ensemble_core::state::RunnerDir::new(""), &BTreeMap::new())
+        let worker = settings
+            .resolve(&ensemble_core::state::WorkerDir::new(""), &BTreeMap::new())
             .unwrap();
-        let means = Means::new(Vec::new(), runner.llm.clone(), Default::default());
-        let found = structure(&runner, &means);
+        let means = Means::new(Vec::new(), worker.llm.clone(), Default::default());
+        let found = structure(&worker, &means);
         let said: Vec<&str> = found.iter().map(|f| f.what.as_str()).collect();
         assert!(
             said[0].starts_with("codex: `/nonexistent/codex` is not found"),
@@ -375,7 +375,7 @@ mod tests {
             said.contains(&"codex drives no model: none of its vendor's is added to it"),
             "{said:?}"
         );
-        assert!(said.contains(&"the runner runs no task: no harness has a model it can drive"));
+        assert!(said.contains(&"the worker runs no task: no harness has a model it can drive"));
         assert!(
             found
                 .iter()

@@ -19,8 +19,8 @@ use ensemble_config::Permission;
 use ensemble_core::runtime::blocking;
 use ensemble_knowledge::Visibility;
 use ensemble_link::protocol::{
-    RECALL, RUNNERS, Request, SHARE, TASK, TASK_ANSWER, TASK_CANCEL, TASK_CHOOSE,
-    TASK_CONFIRM_GATE, TASK_CREATE, TASK_GATE, TASK_REASSIGN, TASKS,
+    RECALL, Request, SHARE, TASK, TASK_ANSWER, TASK_CANCEL, TASK_CHOOSE, TASK_CONFIRM_GATE,
+    TASK_CREATE, TASK_GATE, TASK_REASSIGN, TASKS, WORKERS,
 };
 use serde_json::{Map, Value, json};
 use tokio::net::TcpStream;
@@ -35,7 +35,7 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 /// The tools of tasks, and the link's method each runs.
-const RUNNERS_TOOL: &str = "runners";
+const WORKERS_TOOL: &str = "workers";
 const SUBMIT: &str = "submit";
 const LIST: &str = "tasks";
 const SHOW: &str = "task";
@@ -193,20 +193,20 @@ impl Server<'_> {
         }
         if self.keeps_tasks() && permissions.contains(&Permission::Tasks) {
             out.push_str(
-                "\n\nThe user's runners work through tasks kept here, each on a harness and a \
+                "\n\nThe user's workers work through tasks kept here, each on a harness and a \
                  model the hub's decision model chooses (its `pick`), or, when it only needs an \
                  answer, on a model alone, whose answer is its result. Make one with `submit` when the user wants work done \
                  that goes on without this conversation, naming the project (the repository's \
                  name), and its `repository` (the URL or path to clone it from) when you know it, \
                  and giving the run everything it needs: it cannot see this conversation. \
-                 `runners` lists the runners connected now and what each runs on. Follow a task \
+                 `workers` lists the workers connected now and what each runs on. Follow a task \
                  with `tasks` and `task`; when it asks a question, ask the user and `answer` it. \
-                 A task is `blocked` when every runner gave it back, saying why in `given_back`: \
+                 A task is `blocked` when every worker gave it back, saying why in `given_back`: \
                  tell the user, and `answer` or make it again once that is fixed. `reassign` \
                  gives a task to another person; a task given to the user with a gate waits \
                  (`gate_unconfirmed`) until the user has read the gate's command and you \
                  `confirm_gate` it. A task whose `pick` is `needs_choice` waits for the user \
-                 to choose its worker: show them its `decision` (the workers ranked, and why it \
+                 to choose its assignment: show them its `decision` (the assignments ranked, and why it \
                  was not sure) and `choose` the one they name.",
             );
         }
@@ -279,10 +279,10 @@ impl Server<'_> {
                 let recalled = ask(RECALL, pass(&["query"]))?;
                 Ok(recalled["text"].as_str().unwrap_or("").to_string())
             }
-            RUNNERS_TOOL => {
+            WORKERS_TOOL => {
                 tasks()?;
-                let listed = ask(RUNNERS, json!({}))?;
-                Ok(runners_text(&listed))
+                let listed = ask(WORKERS, json!({}))?;
+                Ok(workers_text(&listed))
             }
             SUBMIT => {
                 tasks()?;
@@ -331,7 +331,7 @@ impl Server<'_> {
                 tasks()?;
                 ask(TASK_CONFIRM_GATE, pass(&["project", "id"]))?;
                 Ok(format!(
-                    "Confirmed the gate of task {}; your runners take it.",
+                    "Confirmed the gate of task {}; your workers take it.",
                     field("id")
                 ))
             }
@@ -347,21 +347,21 @@ impl Server<'_> {
             }
             CHOOSE => {
                 tasks()?;
-                let worker = json!({
-                    "runner": field("runner"),
+                let assignment = json!({
+                    "worker": field("worker"),
                     "harness": field("harness"),
                     "model": field("model"),
                 });
                 ask(
                     TASK_CHOOSE,
-                    json!({ "project": field("project"), "id": field("id"), "worker": worker }),
+                    json!({ "project": field("project"), "id": field("id"), "assignment": assignment }),
                 )?;
                 Ok(format!(
                     "Task {} runs on {} on {} on {}, once that is free.",
                     field("id"),
                     field("harness"),
                     field("model"),
-                    field("runner")
+                    field("worker")
                 ))
             }
             CANCEL => {
@@ -370,7 +370,7 @@ impl Server<'_> {
                 Ok(match cancelled["cancel"].as_str() {
                     Some("before") => format!("Cancelled task {} before it started.", field("id")),
                     Some("running") => {
-                        format!("Cancelled task {}; its runner stops it.", field("id"))
+                        format!("Cancelled task {}; its worker stops it.", field("id"))
                     }
                     _ => format!("Task {} had ended already.", field("id")),
                 })
@@ -389,12 +389,12 @@ fn pretty(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|e| e.to_string())
 }
 
-/// The runners `listed`, the user's own, each with what it runs tasks on.
-fn runners_text(listed: &Value) -> String {
+/// The workers `listed`, the user's own, each with what it runs tasks on.
+fn workers_text(listed: &Value) -> String {
     let mut lines = Vec::new();
-    for runner in listed["runners"].as_array().into_iter().flatten() {
-        let name = runner["runner"].as_str().unwrap_or("?");
-        let harnesses: Vec<String> = runner["harnesses"]
+    for worker in listed["workers"].as_array().into_iter().flatten() {
+        let name = worker["worker"].as_str().unwrap_or("?");
+        let harnesses: Vec<String> = worker["harnesses"]
             .as_array()
             .into_iter()
             .flatten()
@@ -418,7 +418,7 @@ fn runners_text(listed: &Value) -> String {
                 )
             })
             .collect();
-        let alone: Vec<String> = runner["alone"]
+        let alone: Vec<String> = worker["alone"]
             .as_array()
             .into_iter()
             .flatten()
@@ -443,7 +443,7 @@ fn runners_text(listed: &Value) -> String {
         });
     }
     if lines.is_empty() {
-        "No runner that works for you is connected now. A task still waits for one.".into()
+        "No worker that works for you is connected now. A task still waits for one.".into()
     } else {
         lines.join("\n")
     }
@@ -504,7 +504,7 @@ pub(crate) fn ticket(args: &Value, what: &str) -> Result<Value, String> {
 
 /// The gate in `args`, as `what` takes it: null when there is none, refused,
 /// named after `what`, when it cannot be one. The command is the account's
-/// own, run only on its runners.
+/// own, run only on its workers.
 pub(crate) fn gate(args: &Value, what: &str) -> Result<Value, String> {
     let gate = match args.get("gate") {
         None | Some(Value::Null) => return Ok(Value::Null),
@@ -559,18 +559,18 @@ fn task_tools() -> Vec<Value> {
     };
     vec![
         tool(
-            RUNNERS_TOOL,
-            "List the user's runners connected now, each with the harnesses and models it runs tasks on.",
+            WORKERS_TOOL,
+            "List the user's workers connected now, each with the harnesses and models it runs tasks on.",
             json!({}),
             &[],
         ),
         tool(
             SUBMIT,
-            "Make a task, kept on the hub, and return its id at once. One of the user's runners \
+            "Make a task, kept on the hub, and return its id at once. One of the user's workers \
              takes it, on the harness and the model the hub's decision model chooses, finds \
              the project in its workspace \
              or clones it from `repository`, and works on it on a branch it pushes, after this \
-             conversation ends; without `repository`, a runner with no copy asks for it on the \
+             conversation ends; without `repository`, a worker with no copy asks for it on the \
              task. The hub adds the notes it knows related to the task.",
             json!({
                 "project": project,
@@ -582,7 +582,7 @@ fn task_tools() -> Vec<Value> {
                 "constraints": list("What the run must not do or change."),
                 "files": list("Where the work is."),
                 "after": list("Ids of tasks that must be done first."),
-                "repository": { "type": "string", "description": "Where the project lives: the git URL or path a runner clones it from when it has no copy, such as `git@github.com:acme/shop.git`." },
+                "repository": { "type": "string", "description": "Where the project lives: the git URL or path a worker clones it from when it has no copy, such as `git@github.com:acme/shop.git`." },
                 "repo": { "type": "string", "description": "A folder inside the project, when it holds several repositories." },
                 "gate": gate.clone(),
             }),
@@ -616,7 +616,7 @@ fn task_tools() -> Vec<Value> {
         tool(
             CONFIRM_GATE,
             "Confirm the gate of a task someone gave the user (`gate_unconfirmed`), once the \
-             user has read its command: the user's runners run that command, so only then do \
+             user has read its command: the user's workers run that command, so only then do \
              they take the task.",
             json!({ "project": project, "id": id }),
             &["project", "id"],
@@ -624,27 +624,27 @@ fn task_tools() -> Vec<Value> {
         tool(
             REASSIGN,
             "Give a task that is not running to another person, by their account's name: \
-             their runners take it, and it gets a new id among their tasks.",
+             their workers take it, and it gets a new id among their tasks.",
             json!({ "project": project, "id": id, "to": { "type": "string", "description": "The account to give it to." } }),
             &["project", "id", "to"],
         ),
         tool(
             CHOOSE,
-            "Choose the worker of a task the decision model was not sure of (its `pick` is \
-             `needs_choice`): a runner of the user's connected now, and the harness and the \
+            "Choose the assignment of a task the decision model was not sure of (its `pick` is \
+             `needs_choice`): a worker of the user's connected now, and the harness and the \
              model it runs it on, such as the likeliest the task's `decision` ranks.",
             json!({
                 "project": project,
                 "id": id,
-                "runner": { "type": "string", "description": "The runner, by its name." },
+                "worker": { "type": "string", "description": "The worker, by its name." },
                 "harness": { "type": "string", "description": "Its harness, such as `claude-code`; `alone` for a model that answers alone, with no harness." },
-                "model": { "type": "string", "description": "The model the harness drives, as the runner names it, such as `sonnet` or `local:qwen3.5:9b`." },
+                "model": { "type": "string", "description": "The model the harness drives, as the worker names it, such as `sonnet` or `local:qwen3.5:9b`." },
             }),
-            &["project", "id", "runner", "harness", "model"],
+            &["project", "id", "worker", "harness", "model"],
         ),
         tool(
             CANCEL,
-            "Cancel a task; a runner working on it stops.",
+            "Cancel a task; a worker working on it stops.",
             json!({ "project": project, "id": id }),
             &["project", "id"],
         ),
@@ -872,7 +872,7 @@ mod tests {
             [
                 "share",
                 "recall",
-                "runners",
+                "workers",
                 "submit",
                 "tasks",
                 "task",
@@ -1030,7 +1030,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Confirmed the gate of task t-1; your runners take it."
+            "Confirmed the gate of task t-1; your workers take it."
         );
         let asked = tasks.asked.lock().unwrap().clone();
         assert!(asked.iter().any(|(user, method, params)| user == "ana"
@@ -1040,7 +1040,7 @@ mod tests {
             &hub,
             &hub.ana,
             "choose",
-            json!({"project": "shop", "id": "t-1", "runner": "desk", "harness": "claude-code", "model": "sonnet"}),
+            json!({"project": "shop", "id": "t-1", "worker": "desk", "harness": "claude-code", "model": "sonnet"}),
         );
         assert_eq!(
             text,
@@ -1051,22 +1051,22 @@ mod tests {
             asked
                 .iter()
                 .any(|(_, method, params)| method == "task_choose"
-                    && params["worker"]
-                        == json!({"runner": "desk", "harness": "claude-code", "model": "sonnet"}))
+                    && params["assignment"]
+                        == json!({"worker": "desk", "harness": "claude-code", "model": "sonnet"}))
         );
-        let (text, _) = tool(&hub, &hub.ana, "runners", json!({}));
-        assert!(text.starts_with("No runner that works for you"), "{text}");
+        let (text, _) = tool(&hub, &hub.ana, "workers", json!({}));
+        assert!(text.starts_with("No worker that works for you"), "{text}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn runners_lists_the_accounts_runners_with_what_they_run_on() {
+    async fn workers_lists_the_accounts_workers_with_what_they_run_on() {
         use ensemble_link::client::Connection;
-        use ensemble_link::protocol::RUNNER;
+        use ensemble_link::protocol::WORKER;
         let tasks: &'static Tasks = Box::leak(Box::default());
         let hub = start_with_tasks(tasks);
         let mut desk = Connection::open(&hub.url, &hub.ana).await.unwrap();
         desk.call(
-            RUNNER,
+            WORKER,
             json!({"name": "desk", "harnesses": [
                 {"harness": "claude-code", "models": [{"model": "haiku", "tier": "medium"}, {"model": "sonnet", "tier": "strong"}]},
                 {"harness": "builtin", "models": [{"model": "local:qwen3.5:9b", "tier": "medium"}]},
@@ -1076,19 +1076,19 @@ mod tests {
         .unwrap();
         let mut laptop = Connection::open(&hub.url, &hub.ana).await.unwrap();
         laptop
-            .call(RUNNER, json!({"name": "laptop", "harnesses": []}))
+            .call(WORKER, json!({"name": "laptop", "harnesses": []}))
             .await
             .unwrap();
         // root's works for root alone.
         let mut gpu = Connection::open(&hub.url, &hub.root).await.unwrap();
         gpu.call(
-            RUNNER,
+            WORKER,
             json!({"name": "gpu", "harnesses": [{"harness": "codex", "models": [{"model": "gpt-5", "tier": "strong"}]}]}),
         )
         .await
         .unwrap();
         let (text, failed) =
-            ensemble_core::runtime::blocking(|| tool(&hub, &hub.ana, "runners", json!({})));
+            ensemble_core::runtime::blocking(|| tool(&hub, &hub.ana, "workers", json!({})));
         assert!(!failed, "{text}");
         assert_eq!(
             text,

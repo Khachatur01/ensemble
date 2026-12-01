@@ -1,12 +1,12 @@
-//! The settings of one runner ([`RunnerSettings`]), a worker that gives this
+//! The settings of one worker ([`WorkerSettings`]), which gives this
 //! computer's power to its owner, kept in typed tables of its database
 //! (`ensemble_store::kept`) and changed only through its operations. A
-//! computer runs one runner.
+//! computer runs one worker.
 //!
-//! A runner says where it works (its workspace, a folder of git
+//! A worker says where it works (its workspace, a folder of git
 //! repositories, each a project named for its folder, where it clones the
 //! repository of a task whose project it has no copy of), and its ANN pool:
-//! the providers its harnesses run on, its own and other runners it
+//! the providers its harnesses run on, its own and other workers it
 //! reaches through the hub, the models they serve, and which of its own it
 //! shares through the hub. Its harnesses are the programs that drive an LLM
 //! to work in a repository, those a person added (`harness`).
@@ -15,20 +15,20 @@
 use super::ann::AnnPoolSetting;
 use super::harness::HarnessesSetting;
 use super::*;
-use ensemble_core::state::RunnerDir;
+use ensemble_core::state::WorkerDir;
 use serde::{Deserialize, Serialize};
 
-/// One runner.
+/// One worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Runner {
+pub struct Worker {
     /// Its name, which a hub knows as `<owner>/<name>`.
     pub name: String,
     /// The folder it works in: each git repository directly inside it is a
-    /// project, named for its folder, whose tasks the runner runs; it clones
+    /// project, named for its folder, whose tasks the worker runs; it clones
     /// a task's repository here for a project it has none of.
     pub workspace: PathBuf,
     /// The hub server it connects to, `ws://` or `wss://`, signed in to with
-    /// `ensemble-runner login`. None: it uses no hub.
+    /// `ensemble-worker login`. None: it uses no hub.
     pub hub: Option<String>,
     /// Its ANN pool: the providers its harnesses run on, and the models it
     /// shares.
@@ -38,16 +38,16 @@ pub struct Runner {
     pub source: PathBuf,
 }
 
-/// The runner's settings as they are kept, in typed tables of its database
+/// The worker's settings as they are kept, in typed tables of its database
 /// (`ensemble_store::kept`), and as `export` and `import` write them: every
 /// setting written, none with a default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RunnerSettings {
+pub struct WorkerSettings {
     /// Its name, which a hub knows as `<owner>/<name>`.
     pub name: String,
     /// The folder it works in: `~/` is the home directory, and a relative
-    /// path is in the runner's folder.
+    /// path is in the worker's folder.
     pub workspace: String,
     /// The hub it connects to, `ws://` or `wss://`. None: no hub.
     pub hub: Option<String>,
@@ -58,11 +58,11 @@ pub struct RunnerSettings {
     pub harnesses: HarnessesSetting,
 }
 
-impl RunnerSettings {
-    /// The settings a new runner starts with: `name`, working in `workspace`,
+impl WorkerSettings {
+    /// The settings a new worker starts with: `name`, working in `workspace`,
     /// with no hub, no provider and no harness.
     pub fn starting(name: &str, workspace: &str) -> Self {
-        RunnerSettings {
+        WorkerSettings {
             name: name.to_string(),
             workspace: workspace.to_string(),
             hub: None,
@@ -71,9 +71,9 @@ impl RunnerSettings {
         }
     }
 
-    /// The runner in `dir` these settings make, checked, with the keys they
+    /// The worker in `dir` these settings make, checked, with the keys they
     /// name from `env`: a relative workspace is in its folder.
-    pub fn resolve(&self, dir: &RunnerDir, env: &dyn Env) -> Result<Runner, ConfigError> {
+    pub fn resolve(&self, dir: &WorkerDir, env: &dyn Env) -> Result<Worker, ConfigError> {
         let source = &dir.database();
         let mut problems = Vec::new();
         let name = self.name.trim().to_string();
@@ -98,17 +98,17 @@ impl RunnerSettings {
         self.harnesses.problems(&mut problems);
         if hub.is_none() && llm.models.iter().any(|m| m.shared) {
             problems.push(
-                "ann_pool: a runner shares its models through a hub, and it names no hub".into(),
+                "ann_pool: a worker shares its models through a hub, and it names no hub".into(),
             );
         }
         if hub.is_none() && !llm.relayed.is_empty() {
             problems.push(
-                "ann_pool: a provider that is another runner is reached through a hub, and it names no hub"
+                "ann_pool: a provider that is another worker is reached through a hub, and it names no hub"
                     .into(),
             );
         }
         if problems.is_empty() {
-            Ok(Runner {
+            Ok(Worker {
                 name,
                 workspace,
                 hub,
@@ -125,11 +125,11 @@ impl RunnerSettings {
     }
 }
 
-/// The folder `workspace` names for the runner in `dir`: `~/…` in the home
-/// directory, and a relative path in the runner's folder.
+/// The folder `workspace` names for the worker in `dir`: `~/…` in the home
+/// directory, and a relative path in the worker's folder.
 fn workspace_path(workspace: &str, dir: &Path) -> Result<PathBuf, String> {
     if workspace.is_empty() {
-        return Err("is empty: name the folder the runner works in, such as ~/ensemble".into());
+        return Err("is empty: name the folder the worker works in, such as ~/ensemble".into());
     }
     if let Some(rest) = workspace.strip_prefix("~/") {
         let home = std::env::var_os("HOME")
@@ -140,7 +140,7 @@ fn workspace_path(workspace: &str, dir: &Path) -> Result<PathBuf, String> {
     Ok(dir.join(workspace))
 }
 
-/// A runner's name: what a hub's users write after `<owner>/`.
+/// A worker's name: what a hub's users write after `<owner>/`.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name

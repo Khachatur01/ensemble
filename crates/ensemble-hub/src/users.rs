@@ -5,13 +5,13 @@
 //! An account has a name, a role and a password, kept as a PBKDF2-HMAC-SHA256
 //! hash. Logging in with the password gives a **session** token, which lasts
 //! the hub's `sessions.hours`. From a session, a person makes **access
-//! tokens** for their runners, agents and scripts: each named, with an optional expiry,
+//! tokens** for their workers, agents and scripts: each named, with an optional expiry,
 //! and optional scopes that narrow what the account's role allows. A token is
 //! shown once, when it is made; only its SHA-256 is kept.
 //!
 //! A **join code** is kept the same way, but signs in as no one: it is spent
-//! once, within a day, to make a runner's computer an access token, so that
-//! a person signs a runner in without typing their password on it.
+//! once, within a day, to make a worker's computer an access token, so that
+//! a person signs a worker in without typing their password on it.
 //!
 //! Someone who signs up is `pending`, and cannot log in until an admin
 //! approves them with a role.
@@ -61,10 +61,10 @@ impl Status {
 pub enum Kind {
     /// From a login: proves the password, expires after `sessions.hours`.
     Session,
-    /// Made from a session, for a runner, an agent or a script.
+    /// Made from a session, for a worker, an agent or a script.
     #[default]
     Personal,
-    /// A join code: signs in as nothing, and is spent once to make a runner
+    /// A join code: signs in as nothing, and is spent once to make a worker
     /// an access token.
     Join,
 }

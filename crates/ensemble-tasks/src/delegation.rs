@@ -58,7 +58,7 @@ pub(crate) async fn run_delegation(
             let hint = if matches!(e, ensemble_core::port::Error::Timeout { .. }) {
                 " This may be transient; the same task is worth one retry."
             } else if e.is_retryable() {
-                " `ensemble-runner harness list` says what the runner has; retry once it is fixed."
+                " `ensemble-worker harness list` says what the worker has; retry once it is fixed."
             } else {
                 " Retrying this unchanged will fail the same way."
             };

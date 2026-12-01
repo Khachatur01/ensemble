@@ -1,6 +1,6 @@
-//! What a runner has to work on tasks with (`Means`): its harnesses a person
+//! What a worker has to work on tasks with (`Means`): its harnesses a person
 //! added that are found and not known to be logged out, each with the LLMs
-//! it can drive. Each such **pair** is a worker the runner tells the hub of:
+//! it can drive. Each such **pair** is an assignment the worker tells the hub of:
 //! Claude Code and Codex with the models of their own vendor's a person added
 //! to them, OpenCode with the pool's LLMs of an OpenAI-compatible provider and
 //! of a known context window, and `builtin` with the pool's LLMs of a known
@@ -8,10 +8,10 @@
 //! whose provider a run reaches may also answer a task alone ([`Alone`]), in
 //! one reply with no harness, for a task that only needs an answer.
 //!
-//! The hub's task picker chooses the worker of each task, and the runner runs
+//! The hub's task picker chooses the assignment of each task, and the worker runs
 //! exactly that pair ([`Means::take`]), once its harness has a free run and
 //! its model's provider a free call. What a run takes it holds until it ends
-//! ([`Taken`]), on every repository's worker of the runner at once.
+//! ([`Taken`]), on every repository's loop of the worker at once.
 
 use crate::spec::{
     Adapter, BUILTIN_TOOLS, BuiltinAdapter, CLAUDE_CODE_PERMISSION_MODE, CLAUDE_CODE_TOOLS,
@@ -46,7 +46,7 @@ impl Pair {
         format!("{} on {}", self.harness.as_str(), self.model_name())
     }
 
-    /// Its model as the runner tells the hub of it: a model of the pool as
+    /// Its model as the worker tells the hub of it: a model of the pool as
     /// `<provider>:<id>`, one of the harness's own by its id alone.
     pub fn model_name(&self) -> String {
         match &self.provider {
@@ -56,7 +56,7 @@ impl Pair {
     }
 }
 
-/// The `harness` of a worker that is a model alone, as the hub names it.
+/// The `harness` of an assignment that is a model alone, as the hub names it.
 pub const ALONE: &str = "alone";
 
 /// An LLM of the pool that may answer a task alone, in one reply, with no
@@ -76,7 +76,7 @@ pub struct Alone {
 }
 
 impl Alone {
-    /// `<provider>:<id>`, as the runner tells the hub of it.
+    /// `<provider>:<id>`, as the worker tells the hub of it.
     pub fn model_name(&self) -> String {
         format!("{}:{}", self.provider, self.model)
     }
@@ -87,7 +87,7 @@ impl Alone {
     }
 }
 
-/// Runs and calls going on now: what a runner tells the hub, whenever it
+/// Runs and calls going on now: what a worker tells the hub, whenever it
 /// changes, of how busy it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Busy {
@@ -97,7 +97,7 @@ pub struct Busy {
     pub providers: BTreeMap<String, u32>,
 }
 
-/// What a runner has to run tasks on: its harnesses that may run, its ANN
+/// What a worker has to run tasks on: its harnesses that may run, its ANN
 /// pool, and what is busy now, for every repository it works in.
 pub struct Means {
     /// Its harnesses found and not known to be logged out.
@@ -248,7 +248,7 @@ impl Means {
         !self.pairs().is_empty() || !self.alone().is_empty()
     }
 
-    /// Take the model `model` of the pool, named as the runner tells the hub
+    /// Take the model `model` of the pool, named as the worker tells the hub
     /// of it (`<provider>:<id>`), to answer a task alone, when its provider
     /// has a free call: the call is held until the [`TakenAlone`] is
     /// dropped. None while it is busy; why, when the pool has no such model.
@@ -277,7 +277,7 @@ impl Means {
         }))
     }
 
-    /// Each harness with the pairs it is in, as the runner tells the hub.
+    /// Each harness with the pairs it is in, as the worker tells the hub.
     pub fn offers(&self) -> Vec<(HarnessKind, Vec<Pair>)> {
         let mut out: Vec<(HarnessKind, Vec<Pair>)> = Vec::new();
         for pair in self.pairs() {
@@ -290,9 +290,9 @@ impl Means {
     }
 
     /// Take the pair of the harness `harness` and the model `model`, named as
-    /// the runner tells the hub of it ([`Pair::model_name`]), when it is
+    /// the worker tells the hub of it ([`Pair::model_name`]), when it is
     /// free: its harness's run and its provider's call are held until the
-    /// [`Taken`] is dropped. None while it is busy; why, when the runner has
+    /// [`Taken`] is dropped. None while it is busy; why, when the worker has
     /// no such pair.
     pub fn take(self: &Arc<Self>, harness: &str, model: &str) -> Result<Option<Taken>, String> {
         let pair = self
@@ -332,7 +332,7 @@ impl Means {
     fn spec(&self, pair: &Pair) -> RunSpec {
         let h = self
             .harness(pair.harness)
-            .expect("a pair's harness is one of the runner's");
+            .expect("a pair's harness is one of the worker's");
         let command = h.command.clone().unwrap_or_default();
         let provider = pair.provider.clone().unwrap_or_default();
         let window = pair.context_window.unwrap_or_default();
@@ -385,7 +385,7 @@ pub struct Taken {
 }
 
 impl Taken {
-    /// The runner's means it was taken of.
+    /// The worker's means it was taken of.
     pub fn means(&self) -> &Means {
         &self.means
     }
@@ -414,7 +414,7 @@ pub struct TakenAlone {
 }
 
 impl TakenAlone {
-    /// The runner's means it was taken of.
+    /// The worker's means it was taken of.
     pub fn means(&self) -> &Means {
         &self.means
     }
@@ -484,7 +484,7 @@ mod tests {
         }
     }
 
-    /// A runner with `harnesses`, a local OpenAI-compatible server taking
+    /// A worker with `harnesses`, a local OpenAI-compatible server taking
     /// one call at a time and Anthropic's API, and these models.
     fn means(harnesses: Vec<Harness>) -> Arc<Means> {
         let mut pool = AnnPool::default();

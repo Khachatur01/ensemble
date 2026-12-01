@@ -1,10 +1,10 @@
 //! Where a process serves the providers it reaches through the hub, each
-//! another runner: an OpenAI-compatible endpoint on loopback,
+//! another worker: an OpenAI-compatible endpoint on loopback,
 //! `http://127.0.0.1:<port>/<name>` for each provider by its name, with a key
-//! made when it starts. A model there is named as the runner that shares it
+//! made when it starts. A model there is named as the worker that shares it
 //! names it, `<its provider>:<id>`. The agents
 //! and the distiller call it like any server; each request becomes a call
-//! that an [`Opener`] carries (the runner's relay socket, or the hub itself),
+//! that an [`Opener`] carries (the worker's relay socket, or the hub itself),
 //! and the answer is written back as it comes.
 //!
 //! Only this process knows the key, and only loopback reaches the port.
@@ -31,7 +31,7 @@ pub trait Opener: Send + Sync {
     fn open(&self, open: Open, body: Vec<u8>) -> UnboundedReceiver<Frame>;
 }
 
-/// Each provider's name here, with the runner it is, as `<owner>/<name>`.
+/// Each provider's name here, with the worker it is, as `<owner>/<name>`.
 pub type Names = BTreeMap<String, String>;
 
 /// A loopback endpoint, served until it is dropped.
@@ -125,7 +125,7 @@ impl Serving {
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .cloned();
-        let Some(runner) = found else {
+        let Some(worker) = found else {
             let known: Vec<String> = self
                 .names
                 .read()
@@ -143,9 +143,9 @@ impl Serving {
             );
             return refuse(&mut stream, 404, &why).await;
         };
-        // A request that names a model goes to the provider the runner names
+        // A request that names a model goes to the provider the worker names
         // it after, as that provider serves it; one that names none asks the
-        // runner which models it shares.
+        // worker which models it shares.
         let (provider, body) = if request.body.is_empty() {
             (String::new(), request.body)
         } else {
@@ -153,14 +153,14 @@ impl Serving {
                 Some(routed) => routed,
                 None => {
                     let why = format!(
-                        "name a model of {runner} as it names it, <provider>:<model>, such as ollama:qwen3.5:9b"
+                        "name a model of {worker} as it names it, <provider>:<model>, such as ollama:qwen3.5:9b"
                     );
                     return refuse(&mut stream, 404, &why).await;
                 }
             }
         };
         let open = Open {
-            runner,
+            worker,
             provider,
             method: request.method,
             path: format!("/{rest}"),
@@ -301,14 +301,14 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     /// An opener that answers every call in two chunks, and keeps what it was
-    /// asked; a call to the runner `busy/box` it answers busy.
+    /// asked; a call to the worker `busy/box` it answers busy.
     #[derive(Default)]
     struct Echo(Mutex<Vec<(Open, Vec<u8>)>>);
 
     impl Opener for Echo {
         fn open(&self, open: Open, body: Vec<u8>) -> UnboundedReceiver<Frame> {
             let (tx, rx) = unbounded_channel();
-            if open.runner == "busy/box" {
+            if open.worker == "busy/box" {
                 let _ = tx.send(Frame::error(0, UNAVAILABLE, "busy"));
             } else {
                 for frame in [
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(
             open,
             Open {
-                runner: "ana/gpu-box".into(),
+                worker: "ana/gpu-box".into(),
                 provider: "local".into(),
                 method: "POST".into(),
                 path: "/chat/completions".into(),

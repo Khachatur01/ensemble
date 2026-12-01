@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_ensemble-runner");
+const BIN: &str = env!("CARGO_BIN_EXE_ensemble-worker");
 
 fn enabled() -> bool {
     std::env::var("ENSEMBLE_REAL_CLI").is_ok_and(|v| v == "1")
@@ -23,7 +23,7 @@ fn on_path(program: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// A scratch computer, with its own XDG directories, whose runner has one team,
+/// A scratch computer, with its own XDG directories, whose worker has one team,
 /// `probe`, of one agent of a real CLI, and a project to work in.
 struct Project(PathBuf);
 
@@ -31,14 +31,14 @@ impl Project {
     fn new(config: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("ensemble-real-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let team = dir.join("state/ensemble/runner/teams/probe");
+        let team = dir.join("state/ensemble/worker/teams/probe");
         std::fs::create_dir_all(&team).unwrap();
         std::fs::create_dir_all(dir.join("work")).unwrap();
         std::fs::write(team.join("config.yaml"), config).unwrap();
         Project(dir)
     }
 
-    fn runner(&self, args: &[&str]) -> std::process::Output {
+    fn worker(&self, args: &[&str]) -> std::process::Output {
         Command::new(BIN)
             .args(args)
             .env("XDG_CONFIG_HOME", self.0.join("config"))
@@ -47,7 +47,7 @@ impl Project {
             .env("XDG_DATA_HOME", self.0.join("data"))
             .current_dir(self.0.join("work"))
             .output()
-            .expect("run ensemble-runner")
+            .expect("run ensemble-worker")
     }
 }
 
@@ -65,14 +65,14 @@ fn config(agent: &str, adapter: &str) -> String {
 
 fn check(agent: &str, adapter: &str) {
     let project = Project::new(&config(agent, adapter));
-    let health = project.runner(&["agent", "health"]);
+    let health = project.worker(&["agent", "health"]);
     assert!(
         health.status.success(),
         "health failed: {}{}",
         String::from_utf8_lossy(&health.stdout),
         String::from_utf8_lossy(&health.stderr)
     );
-    let run = project.runner(&[
+    let run = project.worker(&[
         "agent",
         "run",
         &format!("probe/{agent}"),

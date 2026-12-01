@@ -48,8 +48,8 @@ const SHOWN: &[&str] = &[
     "model.add",
     "model.remove",
     "model.set",
-    "runner.models",
-    "runner.list",
+    "worker.models",
+    "worker.list",
     "knowledge.models",
     "knowledge.embedding",
     "knowledge.recall",
@@ -74,7 +74,7 @@ const GROUPS: &[&str] = &[
     "registration",
     "role",
     "model",
-    "runner",
+    "worker",
     "knowledge",
     "provider",
     "tasks",
@@ -415,8 +415,8 @@ const PROVIDER_TYPES: &[(&str, &str)] = &[
         "A decision model's API: TypeSafe's Jev, or Laya's laya-serve",
     ),
     (
-        "runner",
-        "Another runner, whose shared models are reached through the hub",
+        "worker",
+        "Another worker, whose shared models are reached through the hub",
     ),
 ];
 
@@ -431,19 +431,19 @@ const TIERS: &[(&str, &str)] = &[
 fn Models() -> Element {
     let mut providers = use_op("provider.list");
     let mut models = use_op("model.list");
-    let offered = use_op("runner.models");
+    let offered = use_op("worker.models");
     let (mut shown, _) = settings();
     let mut changed = move || {
         providers.restart();
         models.restart();
         shown.restart();
     };
-    let mut runners: Vec<String> = Vec::new();
+    let mut workers: Vec<String> = Vec::new();
     if let Some(Ok(out)) = &*offered.read() {
         for o in out["shared"].as_array().into_iter().flatten() {
-            let runner = text(o, "runner");
-            if !runners.contains(&runner) {
-                runners.push(runner);
+            let worker = text(o, "worker");
+            if !workers.contains(&worker) {
+                workers.push(worker);
             }
         }
     }
@@ -481,13 +481,13 @@ fn Models() -> Element {
             let list = out["shared"].as_array().cloned().unwrap_or_default();
             rsx! {
                 if !list.is_empty() {
-                    h3 { "Shared by the runners connected now" }
+                    h3 { "Shared by the workers connected now" }
                     table {
-                        thead { tr { th { "Runner" } th { "Models" } th { "Calls at once" } } }
+                        thead { tr { th { "Worker" } th { "Models" } th { "Calls at once" } } }
                         tbody {
                             for o in list {
-                                tr { key: "{text(&o, \"runner\")}/{text(&o, \"provider\")}",
-                                    td { "{text(&o, \"runner\")}" }
+                                tr { key: "{text(&o, \"worker\")}/{text(&o, \"provider\")}",
+                                    td { "{text(&o, \"worker\")}" }
                                     td {
                                         {o["models"]
                                             .as_array()
@@ -511,7 +511,7 @@ fn Models() -> Element {
                 op: "provider.add",
                 picks: vec![
                     Pick::named("type", PROVIDER_TYPES),
-                    Pick::suggest("runner", runners),
+                    Pick::suggest("worker", workers),
                 ],
                 when: vec![
                     When::new("url", "type", &api_types),
@@ -519,7 +519,7 @@ fn Models() -> Element {
                     When::new("key_env", "type", &api_types),
                     When::new("max_concurrent", "type", &api_types),
                     When::new("timeout", "type", &api_types),
-                    When::new("runner", "type", &["runner"]),
+                    When::new("worker", "type", &["worker"]),
                 ],
                 more: vec!["key_env".to_string(), "timeout".to_string()],
                 labels: vec![
@@ -568,7 +568,7 @@ fn ProviderCard(provider: Value, models: Vec<Value>, on_changed: EventHandler<()
         .unwrap_or(kind.clone());
     let place = match text(&provider, "url") {
         u if !u.is_empty() => u,
-        _ => text(&provider, "runner"),
+        _ => text(&provider, "worker"),
     };
     let key = match (provider["key"] == true, text(&provider, "key_env")) {
         (_, env) if !env.is_empty() => format!("from ${env}"),
@@ -587,7 +587,7 @@ fn ProviderCard(provider: Value, models: Vec<Value>, on_changed: EventHandler<()
         }
     };
     let named = vec![("name".to_string(), json!(name))];
-    let direct = kind != "runner";
+    let direct = kind != "worker";
     rsx! {
         section { class: "panel provider",
             div { class: "head",
@@ -968,7 +968,7 @@ fn Integrations() -> Element {
         })}
         section { class: "panel",
             h3 { "Add an integration" }
-            p { class: "muted", "The hub starts again to use it; runners connect again by themselves." }
+            p { class: "muted", "The hub starts again to use it; workers connect again by themselves." }
             OpForm {
                 op: "tasks.tracker.add",
                 values: vec![value("type", "local_markdown")],
@@ -1053,7 +1053,7 @@ fn Picker() -> Element {
     let questions = picker["questions"].as_array().cloned().unwrap_or_default();
     rsx! {
         p { class: "muted",
-            "A decision model chooses who works on each task: which runner, harness and model, from what the task says and what each model is good at. Without one, the hub gives no task to a runner. The hub sends each task's title, text and definition of done to the decision model's provider."
+            "A decision model chooses who works on each task: which worker, harness and model, from what the task says and what each model is good at. Without one, the hub gives no task to a worker. The hub sends each task's title, text and definition of done to the decision model's provider."
         }
         section { class: "panel",
             h3 { "Decision models" }
@@ -1062,14 +1062,14 @@ fn Picker() -> Element {
                 values: vec![
                     value("off", picker.is_null()),
                     value("models", model_lines(&picker["decision_models"])),
-                    value("min_confidence", text(&picker, "worker_min_confidence")),
+                    value("min_confidence", text(&picker, "assignment_min_confidence")),
                 ],
                 picks: vec![Pick { field: "models".into(), options: decision.clone(), strict: false }],
                 when: vec![When::new("models", "off", &[""]), When::new("min_confidence", "off", &[""])],
                 labels: vec![
-                    label("off", "no task picker: no task is given to a runner"),
+                    label("off", "no task picker: no task is given to a worker"),
                     label("models", "decision models, tried in order"),
-                    label("min_confidence", "least probability of the worker chosen, 0 to 1"),
+                    label("min_confidence", "least probability of the assignment chosen, 0 to 1"),
                 ],
                 submit: "Save",
                 saved: true,
@@ -1080,10 +1080,10 @@ fn Picker() -> Element {
             section { class: "panel",
                 h3 { "Questions" }
                 p { class: "muted",
-                    "Asked of each task before its worker is chosen. Each answer may narrow the workers: the least tier or context of the model, tool calls, a harness or model preferred or avoided. An answer less likely than its question's least confidence leaves the choice to a person."
+                    "Asked of each task before its assignment is chosen. Each answer may narrow the assignments: the least tier or context of the model, tool calls, a harness or model preferred or avoided. An answer less likely than its question's least confidence leaves the choice to a person."
                 }
                 if questions.is_empty() {
-                    p { class: "muted", "No question: the worker is chosen from the task alone." }
+                    p { class: "muted", "No question: the assignment is chosen from the task alone." }
                 } else {
                     table {
                         thead { tr { th { "Name" } th { "Question" } th { "Answers" } th { "Least confidence" } th {} } }

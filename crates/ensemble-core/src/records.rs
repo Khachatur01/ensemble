@@ -1,6 +1,6 @@
 //! A record of every run: on which harness and model, when, how long, how many
 //! tokens, whether it worked. One line of JSON per run, appended to the
-//! runner's `records.jsonl`, so `ensemble-runner stats` can say what each
+//! worker's `records.jsonl`, so `ensemble-worker stats` can say what each
 //! harness and model costs and how it is doing.
 
 use serde::{Deserialize, Serialize};

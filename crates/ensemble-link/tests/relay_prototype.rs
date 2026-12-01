@@ -1,6 +1,6 @@
 //! A throwaway prototype: the same streamed chat request to a stand-in model
 //! server, made directly and through a relay of three hops (a loopback proxy
-//! on runner A, a WebSocket to the hub, a WebSocket to runner B, which calls
+//! on worker A, a WebSocket to the hub, a WebSocket to worker B, which calls
 //! the server), to see what relaying costs.
 
 use futures_util::{SinkExt, StreamExt};
@@ -96,7 +96,7 @@ fn frame(id: u64, bytes: &[u8]) -> Message {
     Message::binary(v)
 }
 
-/// The hub: the first link is runner B, the second runner A; frames go across.
+/// The hub: the first link is worker B, the second worker A; frames go across.
 async fn hub() -> String {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", l.local_addr().unwrap());
@@ -126,8 +126,8 @@ async fn hub() -> String {
     url
 }
 
-/// Runner B: serves calls by calling the stand-in.
-async fn runner_b(hub: &str, server: String) {
+/// Worker B: serves calls by calling the stand-in.
+async fn worker_b(hub: &str, server: String) {
     let (ws, _) = tokio_tungstenite::connect_async_with_config(hub, None, true)
         .await
         .unwrap();
@@ -185,8 +185,8 @@ async fn runner_b(hub: &str, server: String) {
     });
 }
 
-/// Runner A: a loopback proxy whose calls go over its link.
-async fn runner_a(hub: &str) -> String {
+/// Worker A: a loopback proxy whose calls go over its link.
+async fn worker_a(hub: &str) -> String {
     let (ws, _) = tokio_tungstenite::connect_async_with_config(hub, None, true)
         .await
         .unwrap();
@@ -199,7 +199,7 @@ async fn runner_a(hub: &str) -> String {
             s.set_nodelay(true).unwrap();
             id += 1;
             let (_, body) = read_request(&mut s).await;
-            tx.send(Message::text(serde_json::json!({"event": "call", "data": {"call": id, "runner": "b", "backend": "x", "method": "POST", "path": "/chat/completions"}}).to_string())).await.unwrap();
+            tx.send(Message::text(serde_json::json!({"event": "call", "data": {"call": id, "worker": "b", "backend": "x", "method": "POST", "path": "/chat/completions"}}).to_string())).await.unwrap();
             for piece in body.chunks(64 * 1024) {
                 tx.send(frame(id, piece)).await.unwrap();
             }
@@ -238,9 +238,9 @@ fn median(mut v: Vec<Duration>) -> Duration {
 async fn relay_overhead() {
     let server = stand_in().await;
     let hub = hub().await;
-    runner_b(&hub, server.clone()).await;
+    worker_b(&hub, server.clone()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let proxy = runner_a(&hub).await;
+    let proxy = worker_a(&hub).await;
     for size in [200usize, 100 * 1024] {
         let prompt = "x".repeat(size);
         let body = serde_json::json!({"model": "m", "stream": true, "messages": [{"role": "user", "content": prompt}]}).to_string();

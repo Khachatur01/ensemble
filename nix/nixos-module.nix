@@ -1,10 +1,10 @@
-# The NixOS module: a hub, `ensemble-hub serve`, and this computer's runner,
-# `ensemble-runner serve`, each a user service of the person it is for, the
+# The NixOS module: a hub, `ensemble-hub serve`, and this computer's worker,
+# `ensemble-worker serve`, each a user service of the person it is for, the
 # hub's lingering so it runs from boot without a login. Each runs as the
 # person it is for, with their `XDG_RUNTIME_DIR`, where `ensemble-hub …` and
-# `ensemble-runner …` find its socket, from their `~/.local/state/ensemble/`
-# (`hub/` and `runner/`, each its own), so they manage it with `ensemble-hub`
-# and `ensemble-runner` as on any platform.
+# `ensemble-worker …` find its socket, from their `~/.local/state/ensemble/`
+# (`hub/` and `worker/`, each its own), so they manage it with `ensemble-hub`
+# and `ensemble-worker` as on any platform.
 #
 # The hub is only run from here, as a GitLab instance is: its settings and the
 # keys of its backends are kept in its database, and changed with
@@ -12,10 +12,10 @@
 # starts with the first time it starts. Only where it listens, and a key a
 # secrets manager keeps, through `environmentFile`, come from here.
 #
-# The runner is only run from here, too: its settings, the keys of its
-# providers and its harnesses are made and changed with `ensemble-runner
+# The worker is only run from here, too: its settings, the keys of its
+# providers and its harnesses are made and changed with `ensemble-worker
 # setup`, `… settings …`, `… provider …`, `… model …` and `… harness …`. It makes a
-# runner named for the computer the first time it starts.
+# worker named for the computer the first time it starts.
 #
 # The web UI, `ensemble-ui`, is optional and apart from the hub: a system
 # service with no state of its own, on a port of its own, that serves the app
@@ -36,11 +36,11 @@ let
     types
     ;
   cfg = config.services.ensemble;
-  runner = import ./runner.nix { inherit self lib; };
+  worker = import ./worker.nix { inherit self lib; };
 
   hub = cfg.hub;
 
-  runnerCfg = cfg.runner;
+  workerCfg = cfg.worker;
 
   ui = cfg.ui;
 in
@@ -49,7 +49,7 @@ in
     hub = {
       enable = mkEnableOption ''
         an Ensemble hub, `ensemble-hub serve`: knowledge, tasks, accounts, and
-        the link runners connect to. It runs as `services.ensemble.hub.user`,
+        the link workers connect to. It runs as `services.ensemble.hub.user`,
         from their `~/.local/state/ensemble/hub/`, and they manage it with
         `ensemble-hub …` as themselves
       '';
@@ -100,7 +100,7 @@ in
       port = mkOption {
         type = types.port;
         default = 7700;
-        description = "The port of the hub's REST API, MCP and runners' link, `serve --http-port`.";
+        description = "The port of the hub's REST API, MCP and workers' link, `serve --http-port`.";
       };
 
       openFirewall = mkOption {
@@ -113,20 +113,20 @@ in
       };
     };
 
-    runner = {
+    worker = {
       enable = mkEnableOption ''
-        this computer's Ensemble runner, `ensemble-runner serve`, as a user
-        service of `services.ensemble.runner.user`: it works on the tasks of
+        this computer's Ensemble worker, `ensemble-worker serve`, as a user
+        service of `services.ensemble.worker.user`: it works on the tasks of
         its hub in the git repositories of its workspace
       '';
 
       user = mkOption {
         type = types.str;
-        description = "The person the runner works for: its user service runs for them alone.";
+        description = "The person the worker works for: its user service runs for them alone.";
         example = "ana";
       };
     }
-    // runner.options { inherit pkgs; };
+    // worker.options { inherit pkgs; };
 
     ui = {
       enable = mkEnableOption ''
@@ -183,7 +183,7 @@ in
   config = mkMerge [
     {
       environment.systemPackages =
-        lib.optional hub.enable hub.package ++ lib.optional runnerCfg.enable runnerCfg.package;
+        lib.optional hub.enable hub.package ++ lib.optional workerCfg.enable workerCfg.package;
     }
 
     (mkIf ui.enable {
@@ -248,23 +248,23 @@ in
       };
     })
 
-    (mkIf runnerCfg.enable {
-      systemd.user.services.ensemble-runner = {
-        description = "Ensemble runner";
+    (mkIf workerCfg.enable {
+      systemd.user.services.ensemble-worker = {
+        description = "Ensemble worker";
         wantedBy = [ "default.target" ];
-        unitConfig.ConditionUser = runnerCfg.user;
+        unitConfig.ConditionUser = workerCfg.user;
         path = [
-          runnerCfg.package
+          workerCfg.package
           pkgs.git
         ]
-        ++ runnerCfg.extraPackages;
-        # A runner named for this computer, the first time it starts.
+        ++ workerCfg.extraPackages;
+        # A worker named for this computer, the first time it starts.
         serviceConfig = {
-          ExecStart = lib.escapeShellArgs (runner.command runnerCfg);
+          ExecStart = lib.escapeShellArgs (worker.command workerCfg);
           Restart = "on-failure";
         }
-        // lib.optionalAttrs (runnerCfg.environmentFile != null) {
-          EnvironmentFile = runnerCfg.environmentFile;
+        // lib.optionalAttrs (workerCfg.environmentFile != null) {
+          EnvironmentFile = workerCfg.environmentFile;
         };
       };
     })

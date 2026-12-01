@@ -1,7 +1,7 @@
-//! What a runner keeps for the runs it does in one repository, under the
+//! What a worker keeps for the runs it does in one repository, under the
 //! repository's state directory: each run's activity log in `runs/<id>/log.txt`,
 //! and the worktrees of tasks that run in one. The tasks themselves are kept on the hub
-//! ([`crate::board`]); this is only the working side of the ones this runner
+//! ([`crate::board`]); this is only the working side of the ones this worker
 //! runs, which `runs/` keeps out of git should the state directory be put in
 //! a repository.
 
