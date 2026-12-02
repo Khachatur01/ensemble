@@ -9,6 +9,7 @@ mod graph;
 mod knowledge;
 mod lookup;
 mod pages;
+mod people;
 mod settings;
 mod worker;
 
@@ -16,6 +17,7 @@ use dioxus::prelude::*;
 use form::Catalog;
 use knowledge::{Knowledge, NotePage};
 use pages::*;
+use people::People;
 use serde_json::Value;
 use settings::*;
 use worker::WorkerPage;
@@ -49,6 +51,8 @@ pub enum Route {
         Workers {},
         #[route("/workers/:name")]
         WorkerPage { name: String },
+        #[route("/people")]
+        People {},
         #[route("/account")]
         Account {},
         #[route("/users")]
@@ -147,6 +151,7 @@ fn Shell() -> Element {
                 if me.can("recall") || me.can("share") {
                     Link { to: Route::Knowledge {}, class: here("/knowledge"), "Knowledge" }
                 }
+                Link { to: Route::People {}, class: here("/people"), "People" }
                 if me.can("admin") {
                     Link { to: Route::Users {}, class: here("/users"), "Users" }
                     Link { to: Route::Settings {}, class: here("/settings"), "Settings" }

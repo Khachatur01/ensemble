@@ -454,8 +454,13 @@ version, pause state and what each runs tasks on (`tasks`), `worker.operations`
 and `worker.operate` (a session of the worker's own account: list and run the
 worker's own `Access::Owner` operations over its link; the hub keeps no record
 of them), `knowledge.share` (`share`), `knowledge.find`, `knowledge.notes`,
-`knowledge.note`, `knowledge.reviews`, `knowledge.review` (`recall`) and
-`knowledge.review-dismiss` (`share`).
+`knowledge.note`, `knowledge.reviews`, `knowledge.review` (`recall`),
+`knowledge.review-dismiss` (`share`), `people.list`, `people.show`,
+`me.identities`, `connector.available`, `connector.notices` (signed-in),
+`me.profile`, `me.link-code`, `me.identity.confirm`, `me.identity.remove`,
+`connector.notify` (session), and for admins `people.profile`,
+`people.identity.*`, `connector.list`, `connector.add`, `connector.set`,
+`connector.secret` and `connector.remove`.
 
 Errors are `{"error": "..."}` with 400, 401, 403, 404, 405, 409 or 429.
 
@@ -492,18 +497,24 @@ shows what your account may do:
   `[[wikilinks]]`, its 1-hop local graph and its backlinks); recall the notes
   about a topic and share what is worth keeping, for you alone or for the hub;
   and inspect, re-share or dismiss items waiting in the review queue.
-- **Account**: your access tokens and join codes, each shown once, your
-  password and your name in the tracker.
-- For an admin, **Users**: the accounts, sign-ups waiting to be let in, and
-  what an admin does to an account; and **Settings**, a section each, filled
-  in with each setting as it is now: the hub and its logins and sign-ups;
-  the roles, a box for each permission; the models: each provider tested,
-  given a model it serves, asked again, given a key or taken out, and each
-  model added said how strong it is or taken out; the knowledge base: its
-  models, its intake filter and where its vault is pushed, with the warning
-  that private notes go there too; the task tracker's integrations and its task
-  picker; who changed what; and a page for each operation of
-  the settings no section shows yet.
+- **People**: directory of active accounts on the hub, what each works on,
+  and their verified outside accounts.
+- **Account**: your profile (display name and what you work on), linked
+  outside accounts (confirm suggestions, remove links, or make a single-use
+  linking code), recent notices, access tokens and join codes (each shown
+  once), your password and your name in the tracker.
+- For an admin, **Users**: the accounts, sign-ups waiting to be let in,
+  profiles and linked outside accounts, and what an admin does to an account;
+  and **Settings**, a section each, filled in with each setting as it is now:
+  the hub and its logins and sign-ups; the roles, a box for each permission;
+  the models: each provider tested, given a model it serves, asked again,
+  given a key or taken out, and each model added said how strong it is or
+  taken out; the knowledge base: its models, its intake filter and where its
+  vault is pushed, with the warning that private notes go there too; the task
+  tracker's integrations; **Connectors** (Telegram, Google, Microsoft 365
+  settings, sealed secrets, capability toggles, live status, and notice log);
+  the task picker; who changed what; and a page for each operation of the
+  settings no section shows yet.
 
 Every form is made from what `GET /api/v1/ops` says of the operation it runs,
 so the UI does nothing the API does not, and a new operation's form comes

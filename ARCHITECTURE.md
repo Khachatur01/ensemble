@@ -687,7 +687,7 @@ first. (Decided 2026-11-26.)
 | Models | the ANN pools: providers, models, sharing between worker machines | the hub's core, each worker machine | yes | yes |
 | Work | tasks, choosing who works on each, running them, trackers | the task tracker, with its task picker and integrations; worker machines | yes | |
 | Knowledge | taking it in from anywhere in the system, distilling it into notes, recalling it | the knowledge base | yes | yes |
-| Reaching people | telling a person what they should know without being asked: reminders, notices | not designed yet | | yes |
+| Reaching people | telling a person what they should know without being asked: reminders, notices | the hub's `connectors` module | yes | yes |
 
 The boundary between the two sides:
 
@@ -758,11 +758,13 @@ else is a **module**, always on:
 - **`tasks`**, the task tracker: the tasks the hub keeps, its internal
   **task picker**, and its **`tracker`** integrations (markdown issues;
   Jira, GitLab and Anning later);
-- **`connectors`** *(decided 2026-12-01, not built yet)*, the hub's
+- **`connectors`** *(framework built; platform transports next)*, the hub's
   connections to multi-purpose external platforms: **Telegram (bot)**,
   **Google (calendar, mail, …)** and **Microsoft 365 (calendar, mail, …)**;
-  how they connect to knowledge, `people`, reaching people and tasks is
-  left open and may eventually serve all of them.
+  each connector opts into four capabilities — account linking (`people`),
+  outbound notices (task questions, choices, completions, reminders),
+  knowledge intake (`intake_filter`), and interactive commands (`/recall`,
+  `/share`, `/tasks`, `/task`, `/answer`) for verified linked people.
 
 `rest`, `mcp` and `workers` have no settings. The CLI, over the hub's local
 socket, for administration, is always on and has none either.
@@ -1483,7 +1485,7 @@ crate holds it today.
 | recall | context packages | vault | `ensemble-knowledge`, and `ensemble-hub` (`mcp.rs`) for MCP clients |
 | capture | recorder, quick capture, privacy gate | pipeline | not built |
 | integrations | tracker integrations (`local_markdown`; Jira, GitLab, Anning later) | tasks | the markdown tracker's alone (`ensemble-hub`, `inbox/`) |
-| connectors | external platforms (`Telegram (bot)`, `Google`, `Microsoft 365`) serving knowledge, people, notices or tasks | core, pipeline, tasks | not built |
+| connectors | external platforms (`Telegram (bot)`, `Google`, `Microsoft 365`) serving linking, notices, intake and commands | core, pipeline, tasks | framework in `ensemble-hub` (`connectors.rs`, `people.rs`) and `ensemble-config`; platform transports next |
 | intake | collect and filter what arrives without being shared on purpose, before the distiller | pipeline, backends | `ensemble-knowledge` (`intake.rs`); nothing feeds it yet |
 | relay | worker machines' shared models, used by the hub and other worker machines over a second WebSocket | link, backends | `ensemble-link` (`relay.rs`, `loopback.rs`), `ensemble-hub` (`calls.rs`), `ensemble-worker` (`relay.rs`) |
 | wiring | the hub's MCP over HTTP for MCP clients | api | `ensemble-hub` (`mcp.rs`) |
@@ -1789,10 +1791,25 @@ crate holds it today.
     live without restarting, excluded from the task picker while running
     tasks finish and shared models stay shared; its version in `worker` and
     `hub_version` in `workers`; the web UI's worker machine page `/workers/:name`.)
-35. Later: the task tracker's integrations with Jira, GitLab and Anning;
-    the hub's `connectors` module (Telegram bot, Google calendar/mail/…,
-    Microsoft 365 calendar/mail/…); a mobile app over the REST API; the
-    remaining goal operations (people, computers); chat.
+35. `people` in hub core and the generic `connectors` framework. (Done:
+    `people_profiles`, `people_identities` with global `(platform, external_id)`
+    uniqueness and `verified` / `suggested` status, and single-use SHA-256
+    `people_challenges` in the hub core database; `people.*` and `me.profile`,
+    `me.identities`, `me.link-code`, `me.identity.confirm`, `me.identity.remove`
+    operations; `connectors` settings in `ensemble-config` and `hub/core/database.db`
+    with sealed secrets masked in audit logs; `connectors::Manager`,
+    `ConnectorDriver` trait, `ConnectorRuntime` for account linking (`/link`),
+    notice delivery + `hub/connectors/database.db` notice log wired to task
+    completion/question/needs-choice hooks, knowledge `Feed` intake, and
+    role-checked slash commands (`/recall`, `/share`, `/tasks`, `/task`,
+    `/answer`); `connector.*` operations; Web UI `/people` directory, Account
+    profile & linked outside accounts, User identity management, and
+    Settings → Connectors. Next: concrete Telegram, Google and Microsoft 365
+    platform drivers.)
+36. Later: concrete platform drivers for `connectors` (Telegram bot, Google
+    calendar/mail/…, Microsoft 365 calendar/mail/…); the task tracker's
+    integrations with Jira, GitLab and Anning; a mobile app over the REST API;
+    the remaining goal operations (computers); chat.
 
 What remains besides is the "Not yet" of steps 4 and 5, and the building
 blocks marked not built above. Other interfaces, such as a desktop app, are

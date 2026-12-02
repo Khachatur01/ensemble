@@ -125,6 +125,12 @@ impl<'a> Server<'a> {
         self
     }
 
+    /// Attach the running hub's connectors [`crate::connectors::Manager`].
+    pub fn with_connectors(self, manager: Arc<crate::connectors::Manager>) -> Self {
+        self.hub.with_connectors(manager);
+        self
+    }
+
     /// Accept workers on `listener` until `stop` is set, each connection a task
     /// of its own. `say` gets one line per connection and per request, never
     /// what was shared. The server lives as long as the process, so it is
@@ -938,12 +944,20 @@ pub mod testing {
         let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
         let memory: &'static Memory = Box::leak(Box::new(memory));
         let hub: &'static ensemble_config::Hub = Box::leak(Box::new(hub));
+        let state_dir = ensemble_core::state::HubDir::new(tmp.0.join("state"));
+        let connectors = Arc::new(crate::connectors::Manager::new(
+            &state_dir.core(),
+            &state_dir.connectors(),
+            hub.accounts.roles.clone(),
+        ));
+        connectors.apply(&hub.modules.connectors);
         let mut server = Server::new(
             memory,
             &hub.accounts.roles,
             hub.accounts.rules,
-            &ensemble_core::state::HubDir::new(tmp.0.join("state")),
-        );
+            &state_dir,
+        )
+        .with_connectors(connectors);
         if let Some(tasks) = tasks {
             server = server.with_tasks(tasks);
         }

@@ -1142,11 +1142,17 @@ pub type OnDone = dyn Fn(&str, &str, &Detail) + Send + Sync;
 /// reference data, or none when nothing is related.
 pub type Recall = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
 
+/// What is done with a task that asked a question: given its account, project,
+/// task id, task title, and the question text.
+pub type OnQuestion = dyn Fn(&str, &str, &str, &str, &str) + Send + Sync;
+
 /// The hub's side of the link's task methods: each for the signed-in
 /// account's tasks, in the hub's database in `dir`.
 pub struct Service {
     dir: PathBuf,
     done: Option<Box<OnDone>>,
+    ended: Option<Box<OnDone>>,
+    question: Option<Box<OnQuestion>>,
     notes: Option<Box<Recall>>,
 }
 
@@ -1155,6 +1161,8 @@ impl Service {
         Service {
             dir: dir.to_path_buf(),
             done: None,
+            ended: None,
+            question: None,
             notes: None,
         }
     }
@@ -1163,6 +1171,21 @@ impl Service {
     /// knowledge.
     pub fn on_done(mut self, done: impl Fn(&str, &str, &Detail) + Send + Sync + 'static) -> Self {
         self.done = Some(Box::new(done));
+        self
+    }
+
+    /// Notify when a task finishes (done or failed).
+    pub fn on_ended(mut self, ended: impl Fn(&str, &str, &Detail) + Send + Sync + 'static) -> Self {
+        self.ended = Some(Box::new(ended));
+        self
+    }
+
+    /// Notify when a task stops to ask its owner a question.
+    pub fn on_question(
+        mut self,
+        question: impl Fn(&str, &str, &str, &str, &str) + Send + Sync + 'static,
+    ) -> Self {
+        self.question = Some(Box::new(question));
         self
     }
 
@@ -1302,17 +1325,33 @@ impl TaskService for Service {
                 let end: End = serde_json::from_value(parsed("end")?)
                     .map_err(|e| format!("{method}: `end` is not how a run ends: {e}"))?;
                 let over = matches!(end, End::Result { .. });
+                let asked = match &end {
+                    End::Ask { question, .. } => Some(question.trim().to_string()),
+                    _ => None,
+                };
                 let id = text("id")?;
                 board.end(id, text("node")?, end, progress()?)?;
                 if over
-                    && let Some(done) = &self.done
+                    && (self.done.is_some() || self.ended.is_some())
                     && let Some(task) = board.detail(id)?
-                    && task
-                        .outcome
-                        .as_ref()
-                        .is_some_and(|o| o.status == Status::Done)
                 {
-                    done(user, project, &task);
+                    if let Some(done) = &self.done
+                        && task
+                            .outcome
+                            .as_ref()
+                            .is_some_and(|o| o.status == Status::Done)
+                    {
+                        done(user, project, &task);
+                    }
+                    if let Some(ended) = &self.ended {
+                        ended(user, project, &task);
+                    }
+                }
+                if let Some(question_text) = asked
+                    && let Some(on_q) = &self.question
+                    && let Some(task) = board.detail(id)?
+                {
+                    on_q(user, project, id, &task.task.ticket.title, &question_text);
                 }
                 Ok(json!({ "finished": true }))
             }

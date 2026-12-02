@@ -112,6 +112,11 @@ impl HubDir {
     pub fn trackers(&self) -> PathBuf {
         self.0.join("trackers")
     }
+
+    /// The connectors module's state: notice delivery log and sync cursors.
+    pub fn connectors(&self) -> PathBuf {
+        self.0.join("connectors")
+    }
 }
 
 /// The folder of this computer's worker, `<config-dir>/worker/`. A computer

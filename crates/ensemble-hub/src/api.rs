@@ -1213,4 +1213,178 @@ mod tests {
             404
         );
     }
+
+    #[test]
+    fn people_and_connectors_operations_enforce_sessions_uniqueness_and_secret_masking() {
+        use ensemble_config::kept::{Change, Keep};
+        let hub = start();
+        crate::kept::settings(hub.server.hub.dir())
+            .write(
+                &ensemble_config::HubSettings::starting("acme"),
+                &Change::by_this_computer("test"),
+            )
+            .unwrap();
+        let (_, root_s) = login(&hub.url, "root", PASSWORD);
+        let root = root_s["token"].as_str().unwrap().to_string();
+        let (_, ana_s) = login(&hub.url, "ana", PASSWORD);
+        let ana = ana_s["token"].as_str().unwrap().to_string();
+        let (_, rex_s) = login(&hub.url, "rex", PASSWORD);
+        let rex = rex_s["token"].as_str().unwrap().to_string();
+
+        let op = |token: &str, name: &str, input: Value| {
+            call(
+                &hub.url,
+                "POST",
+                &format!("/api/v1/ops/{name}"),
+                Some(token),
+                Some(input),
+            )
+        };
+
+        // Access tokens cannot edit profile or make linking codes (session required).
+        assert_eq!(
+            op(&hub.ana, "me.profile", json!({"display_name": "Ana"})).0,
+            403
+        );
+        assert_eq!(
+            op(&hub.ana, "me.link-code", json!({"platform": "telegram"})).0,
+            403
+        );
+
+        // Session updates profile and appears in people.list & me.show.
+        let (status, prof) = op(
+            &ana,
+            "me.profile",
+            json!({"display_name": "Ana Petrova", "about": "Rust & NixOS"}),
+        );
+        assert_eq!(status, 200, "{prof}");
+        let (status, listed) = op(&rex, "people.list", json!({}));
+        assert_eq!(status, 200, "{listed}");
+        let ana_entry = listed["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "ana")
+            .unwrap();
+        assert_eq!(ana_entry["display_name"], "Ana Petrova");
+        assert_eq!(ana_entry["about"], "Rust & NixOS");
+
+        // Admin adds a suggested identity on Ana; Rex does not see suggested links,
+        // Ana confirms it, then Rex sees it as verified.
+        let (status, added) = op(
+            &root,
+            "people.identity.add",
+            json!({
+                "name": "ana",
+                "platform": "telegram",
+                "external_id": "4242",
+                "handle": "@ana",
+                "status": "suggested",
+            }),
+        );
+        assert_eq!(status, 200, "{added}");
+        let (_, rex_view) = op(&rex, "people.show", json!({"name": "ana"}));
+        assert!(rex_view["identities"].as_array().unwrap().is_empty());
+
+        // Another user cannot claim the same (platform, external_id) -> 409.
+        assert_eq!(
+            op(
+                &root,
+                "people.identity.add",
+                json!({"name": "rex", "platform": "telegram", "external_id": "4242"}),
+            )
+            .0,
+            409
+        );
+
+        // Ana confirms her suggested identity.
+        let (status, confirmed) = op(
+            &ana,
+            "me.identity.confirm",
+            json!({"platform": "telegram", "external_id": "4242"}),
+        );
+        assert_eq!(status, 200, "{confirmed}");
+        let (_, rex_view) = op(&rex, "people.show", json!({"name": "ana"}));
+        assert_eq!(rex_view["identities"].as_array().unwrap().len(), 1);
+        assert_eq!(rex_view["identities"][0]["status"], "verified");
+
+        // Ana issues a linking code with her session.
+        let (status, code_out) = op(&ana, "me.link-code", json!({"platform": "google"}));
+        assert_eq!(status, 200, "{code_out}");
+        assert!(code_out["code"].as_str().unwrap().starts_with("ens_link_"));
+
+        // Connector CRUD is admin-only, seals secrets, and masks them in audit history.
+        assert_eq!(
+            op(
+                &ana,
+                "connector.add",
+                json!({"name": "tg", "type": "telegram"}),
+            )
+            .0,
+            403
+        );
+        let secret_val = "123456:SUPER_SECRET_BOT_TOKEN";
+        let (status, added_c) = op(
+            &root,
+            "connector.add",
+            json!({
+                "name": "tg",
+                "type": "telegram",
+                "enabled": true,
+                "linking": true,
+                "notices": true,
+                "commands": true,
+                "secret": secret_val,
+                "poll_seconds": 15,
+            }),
+        );
+        assert_eq!(status, 200, "{added_c}");
+        let (status, listed_c) = op(&root, "connector.list", json!({}));
+        assert_eq!(status, 200, "{listed_c}");
+        assert!(!listed_c.to_string().contains(secret_val));
+        assert_eq!(listed_c["connectors"][0]["name"], "tg");
+        assert_eq!(listed_c["connectors"][0]["has_secret"], true);
+        assert_eq!(listed_c["connectors"][0]["capabilities"]["commands"], true);
+
+        let (_, hist) = op(&root, "settings.history", json!({}));
+        assert!(
+            !hist.to_string().contains(secret_val),
+            "secret must never appear in audit history: {hist}"
+        );
+
+        let (status, updated) = op(
+            &root,
+            "connector.set",
+            json!({"name": "tg", "enabled": "off", "intake": "on"}),
+        );
+        assert_eq!(status, 200, "{updated}");
+        let (_, listed_c) = op(&root, "connector.list", json!({}));
+        assert_eq!(listed_c["connectors"][0]["enabled"], false);
+        assert_eq!(listed_c["connectors"][0]["capabilities"]["intake"], true);
+
+        // Non-admin cannot send a notice to another user.
+        assert_eq!(
+            op(
+                &ana,
+                "connector.notify",
+                json!({"user": "rex", "title": "Hi", "body": "Test"}),
+            )
+            .0,
+            403
+        );
+        // Self-notice succeeds (0 deliveries because no ready transport wired yet).
+        let (status, sent) = op(
+            &ana,
+            "connector.notify",
+            json!({"title": "Ping", "body": "Self test"}),
+        );
+        assert_eq!(status, 200, "{sent}");
+        assert_eq!(sent["user"], "ana");
+
+        // Admin removes connector cleanly.
+        let (status, removed) = op(&root, "connector.remove", json!({"name": "tg"}));
+        assert_eq!(status, 200, "{removed}");
+        let (_, listed_c) = op(&root, "connector.list", json!({}));
+        assert!(listed_c["connectors"].as_array().unwrap().is_empty());
+    }
 }

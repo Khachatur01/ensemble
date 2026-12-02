@@ -162,6 +162,9 @@ type Later = HashMap<(String, String, String), (Instant, Duration)>;
 /// The workers connected now.
 type Workers = dyn Fn() -> Vec<WorkerNow> + Send + Sync;
 
+/// Called when a task needs its owner to pick an assignment.
+type OnNeedsChoice = dyn Fn(&str, &str, &str, &str, &str) + Send + Sync;
+
 /// The hub's task picker at work, on the tasks in `dir`.
 pub struct Dispatcher {
     dir: PathBuf,
@@ -174,6 +177,7 @@ pub struct Dispatcher {
     /// Tasks that could not be chosen for, by account, project and id: when
     /// to try again, and how long the last wait was.
     later: Mutex<Later>,
+    needs_choice: Option<Box<OnNeedsChoice>>,
 }
 
 impl Dispatcher {
@@ -187,7 +191,17 @@ impl Dispatcher {
             stale: AtomicBool::new(false),
             seen: Mutex::new(Vec::new()),
             later: Mutex::new(HashMap::new()),
+            needs_choice: None,
         }
+    }
+
+    /// Notify when a task enters `Pick::NeedsChoice`.
+    pub fn on_needs_choice(
+        mut self,
+        cb: impl Fn(&str, &str, &str, &str, &str) + Send + Sync + 'static,
+    ) -> Self {
+        self.needs_choice = Some(Box::new(cb));
+        self
     }
 
     fn later(&self) -> MutexGuard<'_, Later> {
@@ -335,12 +349,21 @@ impl Dispatcher {
                         match chosen {
                             Ok(chosen) => {
                                 self.later().remove(&at);
+                                let why_choice = match &chosen.pick {
+                                    Pick::NeedsChoice { why } => Some(why.clone()),
+                                    _ => None,
+                                };
                                 board.decide(
                                     task.id(),
                                     task.round,
                                     chosen.decision,
                                     chosen.pick,
                                 )?;
+                                if let Some(why) = why_choice
+                                    && let Some(cb) = &self.needs_choice
+                                {
+                                    cb(owner, project, task.id(), &task.ticket.title, &why);
+                                }
                             }
                             Err(why) => {
                                 let mut later = self.later();

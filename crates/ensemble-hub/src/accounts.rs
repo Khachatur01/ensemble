@@ -150,6 +150,9 @@ pub struct HubContext {
     /// operations for its owner ([`HubContext::when_worker_called`]); nothing
     /// otherwise.
     worker_call: OnceLock<Box<WorkerCall>>,
+    /// The running hub's connectors manager ([`HubContext::with_connectors`]);
+    /// nothing otherwise.
+    connectors: OnceLock<Arc<crate::connectors::Manager>>,
 }
 
 type Offered = dyn Fn() -> Value + Send + Sync;
@@ -199,7 +202,23 @@ impl HubContext {
             listen: OnceLock::new(),
             linked: OnceLock::new(),
             worker_call: OnceLock::new(),
+            connectors: OnceLock::new(),
         }
+    }
+
+    /// Access to `people` in the hub's core database.
+    pub fn people(&self) -> crate::people::People {
+        crate::people::People::new(&self.dir.core())
+    }
+
+    /// Attach the running hub's connectors [`crate::connectors::Manager`].
+    pub fn with_connectors(&self, manager: Arc<crate::connectors::Manager>) {
+        let _ = self.connectors.set(manager);
+    }
+
+    /// The running hub's connectors manager, if serving.
+    pub(crate) fn connectors(&self) -> Option<&Arc<crate::connectors::Manager>> {
+        self.connectors.get()
     }
 
     /// Have the operations that the running hub answers (`crate::served`)
@@ -413,6 +432,7 @@ pub fn operations() -> Registry<HubContext> {
     let mut all = user_operations();
     all.extend(own_operations());
     all.extend(sign_in_operations());
+    all.extend(crate::people::operations());
     all.push(worker_models());
     all.extend(crate::served::operations());
     all.extend(ensemble_backends::ops::operations::<HubContext>(
@@ -593,7 +613,16 @@ fn user_operations() -> Vec<Operation<HubContext>> {
                 let user = users.get(&input.name).ok_or_else(|| {
                     Error::not_found(format!("no user called {}", input.name)).on("name")
                 })?;
-                Ok(view(user))
+                let mut out = view(user);
+                let people = c.people();
+                if let Ok(profile) = people.profile(&user.name) {
+                    out["display_name"] = json!(profile.display_name);
+                    out["about"] = json!(profile.about);
+                }
+                if let Ok(ids) = people.identities(&user.name) {
+                    out["identities"] = json!(ids.iter().map(crate::people::identity_json).collect::<Vec<_>>());
+                }
+                Ok(out)
             },
         ),
         operation(
@@ -746,6 +775,7 @@ fn user_operations() -> Vec<Operation<HubContext>> {
             },
             |c: &HubContext, _: &Caller, input: Named| {
                 c.accounts()?.change(|u| u.remove(&input.name))?;
+                let _ = c.people().remove_user(&input.name);
                 Ok(
                     json!({ "name": input.name, "removed": true, "said": format!("removed {}", input.name) }),
                 )
@@ -907,6 +937,14 @@ fn own_operations() -> Vec<Operation<HubContext>> {
                     .get(name)
                     .ok_or_else(|| Error::not_found(format!("no user called {name}")))?;
                 let mut out = view(user);
+                let people = c.people();
+                if let Ok(profile) = people.profile(&user.name) {
+                    out["display_name"] = json!(profile.display_name);
+                    out["about"] = json!(profile.about);
+                }
+                if let Ok(ids) = people.identities(&user.name) {
+                    out["identities"] = json!(ids.iter().map(crate::people::identity_json).collect::<Vec<_>>());
+                }
                 out["permissions"] = json!(permissions);
                 out["token"] = json!({
                     "id": token,

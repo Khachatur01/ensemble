@@ -30,8 +30,9 @@ use ensemble_backends::ops::WithPool;
 use ensemble_config::ann::Use;
 use ensemble_config::kept::{Change, WithKept};
 use ensemble_config::{
-    EmbedSetting, HubSettings, IntakeFilterSetting, IntegrationSetting, LlmBackend, ModelSetting,
-    ModelsSetting, Permission, RegistrationSetting, WhenNone,
+    ConnectorCapabilities, ConnectorKind, ConnectorSetting, EmbedSetting, HubSettings,
+    IntakeFilterSetting, IntegrationSetting, LlmBackend, ModelSetting, ModelsSetting, Permission,
+    RegistrationSetting, WhenNone,
 };
 use ensemble_ops::{Access, Caller, Code, Error, Field, Kind, Operation, Spec, operation};
 use serde::{Deserialize, Serialize};
@@ -116,6 +117,137 @@ const INTEGRATION_ADD: &[Field] = &[
         "poll_seconds",
         Kind::Number,
         "Seconds between two looks at it; 30 when left out.",
+    ),
+];
+const CONNECTOR_NAME: Field = Field::text(
+    "name",
+    "The connector's name: letters, digits, '-' or '_'.",
+)
+.required()
+.positional();
+const NAMED_CONNECTOR: &[Field] = &[CONNECTOR_NAME];
+const CONNECTOR_ADD: &[Field] = &[
+    CONNECTOR_NAME,
+    Field::new(
+        "type",
+        Kind::Choice(&["telegram", "google", "microsoft365"]),
+        "Platform: telegram (bot), google (Gmail/Calendar), or microsoft365 (Mail/Calendar).",
+    )
+    .required(),
+    Field::new(
+        "enabled",
+        Kind::Flag,
+        "Enable the connector immediately (default: off until ready).",
+    ),
+    Field::new(
+        "linking",
+        Kind::Flag,
+        "Allow proving ownership of outside accounts for `people`.",
+    ),
+    Field::new(
+        "notices",
+        Kind::Flag,
+        "Deliver outbound notices (task questions, choices, completions, reminders).",
+    ),
+    Field::new(
+        "intake",
+        Kind::Flag,
+        "Feed messages through the knowledge base's intake filter.",
+    ),
+    Field::new(
+        "commands",
+        Kind::Flag,
+        "Allow verified users to run /recall, /share, /tasks, /task and /answer.",
+    ),
+    Field::text(
+        "client_id",
+        "OAuth 2.0 client ID, for google or microsoft365.",
+    ),
+    Field::text(
+        "tenant_id",
+        "Entra ID tenant ID (or `common`), for microsoft365.",
+    ),
+    Field::new(
+        "intake_chats",
+        Kind::List,
+        "Optional chat or group IDs watched for knowledge intake (telegram).",
+    ),
+    Field::secret(
+        "secret",
+        "Bot token (telegram) or OAuth client secret (google/microsoft365); kept sealed in the hub's database.",
+    ),
+    Field::text(
+        "secret_env",
+        "Variable holding the secret (in env or sealed keys); named automatically when `secret` is given.",
+    ),
+    Field::new(
+        "poll_seconds",
+        Kind::Number,
+        "Seconds between background polls; 30 when left out.",
+    ),
+    Field::text(
+        "intake_prompt",
+        "Optional extra confidentiality rules for this connector's intake filter.",
+    ),
+];
+const CONNECTOR_SET: &[Field] = &[
+    CONNECTOR_NAME,
+    Field::new(
+        "enabled",
+        Kind::Choice(&["on", "off"]),
+        "Turn the connector on or off.",
+    ),
+    Field::new(
+        "linking",
+        Kind::Choice(&["on", "off"]),
+        "Account linking capability (on or off).",
+    ),
+    Field::new(
+        "notices",
+        Kind::Choice(&["on", "off"]),
+        "Outbound notices capability (on or off).",
+    ),
+    Field::new(
+        "intake",
+        Kind::Choice(&["on", "off"]),
+        "Knowledge intake capability (on or off).",
+    ),
+    Field::new(
+        "commands",
+        Kind::Choice(&["on", "off"]),
+        "Interactive commands capability (on or off).",
+    ),
+    Field::text("client_id", "OAuth 2.0 client ID (google/microsoft365)."),
+    Field::text("tenant_id", "Entra ID tenant ID (microsoft365)."),
+    Field::new(
+        "intake_chats",
+        Kind::List,
+        "Chat or group IDs watched for knowledge intake (telegram).",
+    ),
+    Field::new(
+        "poll_seconds",
+        Kind::Number,
+        "Seconds between background polls.",
+    ),
+    Field::text(
+        "intake_prompt",
+        "Extra confidentiality rules for intake; send empty to clear.",
+    ),
+];
+const CONNECTOR_SECRET: &[Field] = &[
+    CONNECTOR_NAME,
+    Field::secret(
+        "secret",
+        "New bot token or OAuth client secret, kept sealed in the hub's database.",
+    ),
+    Field::text(
+        "secret_env",
+        "Variable holding the secret; keeps the current variable name when left out.",
+    ),
+    Field::new(
+        "clear",
+        Kind::Flag,
+        "Remove the stored secret for this connector.",
     ),
 ];
 const NAMED_INTEGRATION: &[Field] = &[INTEGRATION_NAME];
@@ -232,6 +364,54 @@ struct IntegrationAdd {
     dir: Option<String>,
     label: Option<String>,
     poll_seconds: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ConnectorAdd {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    linking: bool,
+    #[serde(default)]
+    notices: bool,
+    #[serde(default)]
+    intake: bool,
+    #[serde(default)]
+    commands: bool,
+    client_id: Option<String>,
+    tenant_id: Option<String>,
+    intake_chats: Option<Vec<String>>,
+    secret: Option<String>,
+    secret_env: Option<String>,
+    poll_seconds: Option<u64>,
+    intake_prompt: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ConnectorSet {
+    name: String,
+    enabled: Option<String>,
+    linking: Option<String>,
+    notices: Option<String>,
+    intake: Option<String>,
+    commands: Option<String>,
+    client_id: Option<String>,
+    tenant_id: Option<String>,
+    intake_chats: Option<Vec<String>>,
+    poll_seconds: Option<u64>,
+    intake_prompt: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConnectorSecret {
+    name: String,
+    secret: Option<String>,
+    secret_env: Option<String>,
+    #[serde(default)]
+    clear: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -566,6 +746,64 @@ pub fn operations() -> Vec<Operation<HubContext>> {
                 remote(c, input, change)
             },
         ),
+        operation(
+            Spec {
+                name: "connector.list",
+                summary: "Every configured external platform connector, its capabilities, secret state and live status.",
+                access: ADMIN,
+                input: &[],
+            },
+            |c: &HubContext, _: &Caller, _: Nothing| list_connectors(c),
+        ),
+        operation(
+            Spec {
+                name: "connector.add",
+                summary: "Add an external platform connector (Telegram bot, Google, or Microsoft 365).",
+                access: ADMIN,
+                input: CONNECTOR_ADD,
+            },
+            |c: &HubContext, caller: &Caller, input: ConnectorAdd| add_connector(c, caller, input),
+        ),
+        operation(
+            Spec {
+                name: "connector.set",
+                summary: "Change a connector's enabled state, capabilities or platform settings.",
+                access: ADMIN,
+                input: CONNECTOR_SET,
+            },
+            |c: &HubContext, caller: &Caller, input: ConnectorSet| {
+                let change = changed(caller, "connector.set", &input);
+                set_connector(c, input, change)
+            },
+        ),
+        operation(
+            Spec {
+                name: "connector.secret",
+                summary: "Set, replace or clear a connector's sealed bot token or OAuth client secret.",
+                access: ADMIN,
+                input: CONNECTOR_SECRET,
+            },
+            |c: &HubContext, caller: &Caller, input: ConnectorSecret| {
+                secret_connector(c, caller, input)
+            },
+        ),
+        operation(
+            Spec {
+                name: "connector.remove",
+                summary: "Remove a connector from the hub's settings.",
+                access: ADMIN,
+                input: NAMED_CONNECTOR,
+            },
+            |c: &HubContext, caller: &Caller, input: Named| {
+                let change = changed(caller, "connector.remove", &input);
+                edit(c, change, format!("removed connector {}", input.name), |s| {
+                    s.connectors
+                        .remove(&input.name)
+                        .map(|_| ())
+                        .ok_or_else(|| no_such("connector", &input.name))
+                })
+            },
+        ),
     ]
 }
 
@@ -894,6 +1132,373 @@ fn add_integration(c: &HubContext, input: IntegrationAdd, change: Change) -> Res
         s.integrations.insert(name.clone(), integration.clone());
         Ok(())
     })
+}
+
+fn connector_secret_var(name: &str) -> String {
+    let upper: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("CONNECTOR_{upper}_SECRET")
+}
+
+fn parse_toggle(val: &str, field: &str) -> Result<bool, Error> {
+    match val {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(Error::invalid(format!("'{other}' must be on or off")).on(field)),
+    }
+}
+
+fn list_connectors(c: &HubContext) -> Result<Value, Error> {
+    let settings = c.kept()?.read()?;
+    let live: std::collections::BTreeMap<String, crate::connectors::DriverStatus> = c
+        .connectors()
+        .map(|m| {
+            m.statuses()
+                .into_iter()
+                .map(|s| (s.name.clone(), s))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut rows = Vec::new();
+    let mut said = Vec::new();
+    for (name, cfg) in &settings.connectors {
+        let has_secret = cfg
+            .secret_env
+            .as_deref()
+            .and_then(|var| c.variable(var))
+            .is_some_and(|v| !v.trim().is_empty());
+        let status = live.get(name);
+        let state = status
+            .map(|s| s.state.as_str())
+            .unwrap_or(if !cfg.enabled {
+                "disabled"
+            } else if !has_secret {
+                "missing_secret"
+            } else {
+                "configured"
+            });
+        let (client_id, tenant_id, intake_chats) = match &cfg.kind {
+            ConnectorKind::Telegram { intake_chats } => (None, None, Some(intake_chats.clone())),
+            ConnectorKind::Google { client_id } => (Some(client_id.clone()), None, None),
+            ConnectorKind::Microsoft365 {
+                tenant_id,
+                client_id,
+            } => (Some(client_id.clone()), Some(tenant_id.clone()), None),
+        };
+        said.push(format!(
+            "{name}  {} ({})  {}  poll {}s",
+            cfg.kind.kind_name(),
+            cfg.kind.platform(),
+            state,
+            cfg.poll_seconds
+        ));
+        rows.push(json!({
+            "name": name,
+            "type": cfg.kind.kind_name(),
+            "platform": cfg.kind.platform(),
+            "enabled": cfg.enabled,
+            "capabilities": cfg.capabilities,
+            "secret_env": cfg.secret_env,
+            "has_secret": has_secret,
+            "poll_seconds": cfg.poll_seconds,
+            "intake_prompt": cfg.intake_prompt,
+            "client_id": client_id,
+            "tenant_id": tenant_id,
+            "intake_chats": intake_chats,
+            "state": state,
+            "detail": status.and_then(|s| s.detail.clone()),
+            "last_poll": status.and_then(|s| s.last_poll.clone()),
+            "last_error": status.and_then(|s| s.last_error.clone()),
+            "notices_sent": status.map_or(0, |s| s.notices_sent),
+            "intake_shared": status.map_or(0, |s| s.intake_shared),
+            "commands_handled": status.map_or(0, |s| s.commands_handled),
+        }));
+    }
+    if said.is_empty() {
+        said.push("no connectors configured yet; `connector add` adds one".into());
+    }
+    Ok(json!({ "said": said.join("\n"), "connectors": rows }))
+}
+
+fn add_connector(c: &HubContext, caller: &Caller, input: ConnectorAdd) -> Result<Value, Error> {
+    let name = input.name.trim().to_string();
+    word(&name, "name")?;
+    if c.kept()?.read()?.connectors.contains_key(&name) {
+        return Err(
+            Error::new(Code::Conflict, format!("there is a connector '{name}' already"))
+                .on("name"),
+        );
+    }
+    let kind = match input.kind.as_str() {
+        "telegram" => ConnectorKind::Telegram {
+            intake_chats: input.intake_chats.clone().unwrap_or_default(),
+        },
+        "google" => {
+            let client_id = input
+                .client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Error::invalid("`client_id` is required for google").on("client_id")
+                })?;
+            ConnectorKind::Google {
+                client_id: client_id.to_string(),
+            }
+        }
+        "microsoft365" => {
+            let tenant_id = input
+                .tenant_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Error::invalid("`tenant_id` is required for microsoft365 (e.g. `common`)")
+                        .on("tenant_id")
+                })?;
+            let client_id = input
+                .client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    Error::invalid("`client_id` is required for microsoft365").on("client_id")
+                })?;
+            ConnectorKind::Microsoft365 {
+                tenant_id: tenant_id.to_string(),
+                client_id: client_id.to_string(),
+            }
+        }
+        other => {
+            return Err(Error::invalid(format!(
+                "type '{other}' must be telegram, google or microsoft365"
+            ))
+            .on("type"));
+        }
+    };
+    let secret = input
+        .secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let secret_env = match (
+        input
+            .secret_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        secret,
+    ) {
+        (Some(var), _) => Some(var.to_string()),
+        (None, Some(_)) => Some(connector_secret_var(&name)),
+        (None, None) => None,
+    };
+    if let (Some(var), Some(val)) = (secret_env.as_deref(), secret) {
+        c.keep_key(var, Some(val))?;
+    }
+    let any_cap = input.linking || input.notices || input.intake || input.commands;
+    let capabilities = if any_cap {
+        ConnectorCapabilities {
+            linking: input.linking,
+            notices: input.notices,
+            intake: input.intake,
+            commands: input.commands,
+        }
+    } else {
+        ConnectorCapabilities::default()
+    };
+    let poll_seconds = positive(input.poll_seconds.unwrap_or(30), "poll_seconds")?;
+    let intake_prompt = input
+        .intake_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let setting = ConnectorSetting {
+        kind,
+        enabled: input.enabled,
+        capabilities,
+        secret_env: secret_env.clone(),
+        poll_seconds,
+        intake_prompt,
+    };
+    let audit_input = json!({
+        "name": name,
+        "type": input.kind,
+        "enabled": setting.enabled,
+        "capabilities": setting.capabilities,
+        "secret_env": secret_env,
+        "secret": secret.map(|_| "(sealed)"),
+        "poll_seconds": poll_seconds,
+    });
+    let change = changed(caller, "connector.add", &audit_input);
+    let said = format!("added connector {name} ({})", setting.kind.kind_name());
+    edit(c, change, said, |s| {
+        s.connectors.insert(name.clone(), setting.clone());
+        Ok(())
+    })
+}
+
+fn set_connector(c: &HubContext, input: ConnectorSet, change: Change) -> Result<Value, Error> {
+    let name = input.name.trim().to_string();
+    let enabled = input
+        .enabled
+        .as_deref()
+        .map(|v| parse_toggle(v, "enabled"))
+        .transpose()?;
+    let linking = input
+        .linking
+        .as_deref()
+        .map(|v| parse_toggle(v, "linking"))
+        .transpose()?;
+    let notices = input
+        .notices
+        .as_deref()
+        .map(|v| parse_toggle(v, "notices"))
+        .transpose()?;
+    let intake = input
+        .intake
+        .as_deref()
+        .map(|v| parse_toggle(v, "intake"))
+        .transpose()?;
+    let commands = input
+        .commands
+        .as_deref()
+        .map(|v| parse_toggle(v, "commands"))
+        .transpose()?;
+    let poll_seconds = input
+        .poll_seconds
+        .map(|n| positive(n, "poll_seconds"))
+        .transpose()?;
+    let said = format!("updated connector {name}");
+    edit(c, change, said, |s| {
+        let Some(cfg) = s.connectors.get_mut(&name) else {
+            return Err(no_such("connector", &name));
+        };
+        if let Some(v) = enabled {
+            cfg.enabled = v;
+        }
+        if let Some(v) = linking {
+            cfg.capabilities.linking = v;
+        }
+        if let Some(v) = notices {
+            cfg.capabilities.notices = v;
+        }
+        if let Some(v) = intake {
+            cfg.capabilities.intake = v;
+        }
+        if let Some(v) = commands {
+            cfg.capabilities.commands = v;
+        }
+        if let Some(n) = poll_seconds {
+            cfg.poll_seconds = n;
+        }
+        if let Some(p) = &input.intake_prompt {
+            let trimmed = p.trim();
+            cfg.intake_prompt = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        match &mut cfg.kind {
+            ConnectorKind::Telegram { intake_chats } => {
+                if let Some(chats) = &input.intake_chats {
+                    *intake_chats = chats.clone();
+                }
+            }
+            ConnectorKind::Google { client_id } => {
+                if let Some(id) = &input.client_id {
+                    *client_id = id.trim().to_string();
+                }
+            }
+            ConnectorKind::Microsoft365 {
+                tenant_id,
+                client_id,
+            } => {
+                if let Some(id) = &input.client_id {
+                    *client_id = id.trim().to_string();
+                }
+                if let Some(t) = &input.tenant_id {
+                    *tenant_id = t.trim().to_string();
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn secret_connector(
+    c: &HubContext,
+    caller: &Caller,
+    input: ConnectorSecret,
+) -> Result<Value, Error> {
+    let name = input.name.trim().to_string();
+    let current = c.kept()?.read()?;
+    let Some(existing) = current.connectors.get(&name) else {
+        return Err(no_such("connector", &name));
+    };
+    if input.clear {
+        if let Some(var) = existing.secret_env.as_deref() {
+            c.keep_key(var, None)?;
+        }
+        let change = changed(
+            caller,
+            "connector.secret",
+            &json!({ "name": name, "clear": true }),
+        );
+        return edit(c, change, format!("cleared secret for connector {name}"), |s| {
+            if let Some(cfg) = s.connectors.get_mut(&name) {
+                cfg.secret_env = None;
+            }
+            Ok(())
+        });
+    }
+    let secret = input
+        .secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let var = input
+        .secret_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| existing.secret_env.clone())
+        .unwrap_or_else(|| connector_secret_var(&name));
+    if let Some(val) = secret {
+        c.keep_key(&var, Some(val))?;
+    } else if existing.secret_env.as_deref() == Some(var.as_str()) {
+        return Err(Error::invalid("give `secret`, `secret_env`, or `clear`").on("secret"));
+    }
+    let change = changed(
+        caller,
+        "connector.secret",
+        &json!({ "name": name, "secret_env": var, "secret": secret.map(|_| "(sealed)") }),
+    );
+    if existing.secret_env.as_deref() == Some(var.as_str()) {
+        let note = c.pool_changed();
+        return Ok(json!({
+            "said": format!("updated sealed secret for connector {name} ({var})"),
+            "note": note,
+        }));
+    }
+    edit(
+        c,
+        change,
+        format!("set secret variable {var} for connector {name}"),
+        |s| {
+            if let Some(cfg) = s.connectors.get_mut(&name) {
+                cfg.secret_env = Some(var.clone());
+            }
+            Ok(())
+        },
+    )
 }
 
 fn set_role(c: &HubContext, input: RoleSet, change: Change) -> Result<Value, Error> {

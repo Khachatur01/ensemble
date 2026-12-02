@@ -215,9 +215,10 @@ pub use harness::{
     BuiltinHarness, CliHarness, Harness, HarnessChange, HarnessKind, HarnessModel, HarnessesSetting,
 };
 pub use hub::{
-    AccountRules, Accounts, Embed, EmbedSetting, Hub, HubSettings, IntakeFilter,
-    IntakeFilterSetting, Integration, IntegrationSetting, IssueTracker, Knowledge, ModelSetting,
-    ModelsSetting, Modules, Permission, Recall, Registration, RegistrationSetting, Tasks,
+    AccountRules, Accounts, Connector, ConnectorCapabilities, ConnectorKind, ConnectorSetting,
+    Embed, EmbedSetting, Hub, HubSettings, IntakeFilter, IntakeFilterSetting, Integration,
+    IntegrationSetting, IssueTracker, Knowledge, ModelSetting, ModelsSetting, Modules, Permission,
+    Recall, Registration, RegistrationSetting, Tasks,
 };
 pub use picker::{Effect, PickerAnswer, PickerQuestion, QuestionKind, TaskPickerSetting};
 pub use worker::{Worker, WorkerSettings};

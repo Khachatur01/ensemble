@@ -58,6 +58,9 @@ pub struct AccountRules {
 pub struct Modules {
     pub knowledge: Knowledge,
     pub tasks: Tasks,
+    /// Multi-purpose external platform connectors (Telegram, Google, Microsoft 365),
+    /// by the name the admin gives each.
+    pub connectors: BTreeMap<String, Connector>,
 }
 
 /// The knowledge base's intake filter: the one model that collects and
@@ -122,6 +125,103 @@ pub struct Integration {
 pub enum IssueTracker {
     /// A folder of `<id>.md` issues, made absolute against the hub's directory.
     LocalMarkdown { dir: PathBuf },
+}
+
+/// Which hub responsibilities a connector participates in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorCapabilities {
+    /// Proving ownership of an outside account (codes / OAuth) for `people`.
+    pub linking: bool,
+    /// Delivering outbound notices (task questions, choices, completions, reminders).
+    pub notices: bool,
+    /// Feeding messages into the knowledge base's `intake_filter`.
+    pub intake: bool,
+    /// Accepting interactive commands (`/recall`, `/share`, `/task`, `/answer`) from verified people.
+    pub commands: bool,
+}
+
+impl Default for ConnectorCapabilities {
+    fn default() -> Self {
+        ConnectorCapabilities {
+            linking: true,
+            notices: true,
+            intake: false,
+            commands: false,
+        }
+    }
+}
+
+/// Platform-specific configuration of a connector, as kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConnectorKind {
+    /// A Telegram bot reaching the Telegram Bot API.
+    Telegram {
+        /// Optional chat/group IDs watched when `intake` is enabled.
+        #[serde(default)]
+        intake_chats: Vec<String>,
+    },
+    /// Google Workspace / personal Google account via OAuth 2.0 (Gmail, Calendar, …).
+    Google {
+        /// OAuth 2.0 client ID registered with Google.
+        client_id: String,
+    },
+    /// Microsoft 365 via Microsoft Graph / Entra ID OAuth 2.0 (Mail, Calendar, …).
+    Microsoft365 {
+        /// Entra ID tenant ID (or `common`).
+        tenant_id: String,
+        /// OAuth 2.0 application (client) ID.
+        client_id: String,
+    },
+}
+
+impl ConnectorKind {
+    /// The canonical platform identifier used in `people` external identities.
+    pub fn platform(&self) -> &'static str {
+        match self {
+            ConnectorKind::Telegram { .. } => "telegram",
+            ConnectorKind::Google { .. } => "google",
+            ConnectorKind::Microsoft365 { .. } => "microsoft",
+        }
+    }
+
+    /// The setting type name (`telegram`, `google`, `microsoft365`).
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            ConnectorKind::Telegram { .. } => "telegram",
+            ConnectorKind::Google { .. } => "google",
+            ConnectorKind::Microsoft365 { .. } => "microsoft365",
+        }
+    }
+}
+
+/// A multi-purpose external platform connector, as kept in settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorSetting {
+    pub kind: ConnectorKind,
+    pub enabled: bool,
+    pub capabilities: ConnectorCapabilities,
+    /// Variable (in env or sealed hub keys) holding the bot token or OAuth client secret.
+    pub secret_env: Option<String>,
+    /// Seconds between background polls.
+    pub poll_seconds: u32,
+    /// Optional connector-specific confidentiality instructions appended to the hub's intake filter.
+    pub intake_prompt: Option<String>,
+}
+
+/// A resolved connector ready for the hub's `connectors` runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connector {
+    pub kind: ConnectorKind,
+    pub enabled: bool,
+    pub capabilities: ConnectorCapabilities,
+    pub secret_env: Option<String>,
+    /// Resolved secret value from env or sealed keys; never serialized.
+    pub secret: Option<String>,
+    pub poll_seconds: u32,
+    pub intake_prompt: Option<String>,
 }
 
 /// How people join a hub server.
@@ -229,6 +329,10 @@ pub struct HubSettings {
     /// The task tracker's task picker: the decision models that choose who works on each task, and what they
     /// are asked. None: the hub gives no task to a worker.
     pub task_picker: Option<TaskPickerSetting>,
+    /// Multi-purpose external platform connectors (Telegram, Google, Microsoft 365),
+    /// by the name given each.
+    #[serde(default)]
+    pub connectors: BTreeMap<String, ConnectorSetting>,
 }
 
 /// How people join, as kept.
@@ -334,6 +438,7 @@ impl HubSettings {
             vault_remote: None,
             integrations: BTreeMap::new(),
             task_picker: None,
+            connectors: BTreeMap::new(),
         }
     }
 
@@ -493,12 +598,89 @@ impl HubSettings {
         if let Some(picker) = &self.task_picker {
             picker.check(&self.ann_pool.known(), &mut problems);
         }
+        let mut connectors = BTreeMap::new();
+        for (name, c) in &self.connectors {
+            let at = format!("connectors.{name}");
+            if !super::worker::valid_name(name) {
+                problems.push(format!(
+                    "{at}: the name must be letters, digits, '-', '_' or '.'"
+                ));
+            }
+            if c.poll_seconds == 0 {
+                problems.push(format!("{at}: `poll_seconds` must be greater than 0"));
+            }
+            let kind = match &c.kind {
+                ConnectorKind::Telegram { intake_chats } => ConnectorKind::Telegram {
+                    intake_chats: intake_chats
+                        .iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                },
+                ConnectorKind::Google { client_id } => {
+                    let client_id = client_id.trim().to_string();
+                    if client_id.is_empty() {
+                        problems.push(format!("{at}.client_id: is empty"));
+                    }
+                    ConnectorKind::Google { client_id }
+                }
+                ConnectorKind::Microsoft365 {
+                    tenant_id,
+                    client_id,
+                } => {
+                    let tenant_id = tenant_id.trim().to_string();
+                    let client_id = client_id.trim().to_string();
+                    if tenant_id.is_empty() {
+                        problems.push(format!("{at}.tenant_id: is empty"));
+                    }
+                    if client_id.is_empty() {
+                        problems.push(format!("{at}.client_id: is empty"));
+                    }
+                    ConnectorKind::Microsoft365 {
+                        tenant_id,
+                        client_id,
+                    }
+                }
+            };
+            let secret_env = c
+                .secret_env
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            let secret = secret_env
+                .as_deref()
+                .and_then(|var| env.get(var))
+                .filter(|v| !v.trim().is_empty());
+            let intake_prompt = c
+                .intake_prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            connectors.insert(
+                name.clone(),
+                Connector {
+                    kind,
+                    enabled: c.enabled,
+                    capabilities: c.capabilities,
+                    secret_env,
+                    secret,
+                    poll_seconds: c.poll_seconds,
+                    intake_prompt,
+                },
+            );
+        }
         match problems.is_empty() {
             true => Ok(Hub {
                 owner: self.owner.trim().to_string(),
                 llm,
                 accounts,
-                modules: Modules { knowledge, tasks },
+                modules: Modules {
+                    knowledge,
+                    tasks,
+                    connectors,
+                },
                 source: source.to_path_buf(),
             }),
             _ => Err(ConfigError::Invalid {

@@ -21,6 +21,7 @@ const SECTIONS: &[(&str, &str)] = &[
     ("models", "Models"),
     ("knowledge", "Knowledge base"),
     ("integrations", "Tracker integrations"),
+    ("connectors", "Connectors"),
     ("picker", "Task picker"),
     ("history", "History"),
     ("other", "Other operations"),
@@ -73,6 +74,20 @@ const SHOWN: &[&str] = &[
     "tasks.picker.question",
     "tasks.picker.remove-question",
     "tasks.picker.template",
+    "connector.list",
+    "connector.add",
+    "connector.set",
+    "connector.secret",
+    "connector.remove",
+    "connector.available",
+    "connector.notify",
+    "connector.notices",
+    "people.list",
+    "people.show",
+    "people.profile",
+    "people.identity.add",
+    "people.identity.confirm",
+    "people.identity.remove",
 ];
 
 /// The groups of operations that are settings.
@@ -85,6 +100,7 @@ const GROUPS: &[&str] = &[
     "knowledge",
     "provider",
     "tasks",
+    "connector",
 ];
 
 /// The hub's settings, as `settings.show` says, for every section: a type of
@@ -129,6 +145,7 @@ pub fn SettingsPage(section: String) -> Element {
                     "models" => rsx! { Models {} },
                     "knowledge" => rsx! { KnowledgeModels {} IntakeFilter {} VaultRemote {} },
                     "integrations" => rsx! { Integrations {} },
+                    "connectors" => rsx! { Connectors {} },
                     "picker" => rsx! { Picker {} },
                     "history" => rsx! { History {} },
                     "other" => rsx! { Other {} },
@@ -1180,6 +1197,252 @@ fn Picker() -> Element {
                     confirm: "Replace every question with the template's?",
                     on_done: move |_| shown.restart(),
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn Connectors() -> Element {
+    let (shown, _) = settings();
+    let mut listed = use_op("connector.list");
+    let mut notices = use_op("connector.notices");
+    let reload = move || {
+        let mut listed = listed;
+        let mut shown = shown;
+        listed.restart();
+        shown.restart();
+    };
+    let toggle_pick = |field: &str| Pick::named(field, &[("on", "On"), ("off", "Off")]);
+    let flag_str = |b: bool| if b { "on" } else { "off" };
+    rsx! {
+        p { class: "muted",
+            "Multi-purpose external platforms (Telegram bot, Google, Microsoft 365). Each connector opts into account linking, outbound notices, knowledge intake and interactive commands. Secrets are kept sealed in the hub's database."
+        }
+        {loaded(&listed.read(), |out| {
+            let list = out["connectors"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                return rsx! { p { class: "muted", "No connectors configured yet." } };
+            }
+            rsx! {
+                for conn in list {
+                    {
+                        let name = text(&conn, "name");
+                        let kind = text(&conn, "type");
+                        let platform = text(&conn, "platform");
+                        let state = text(&conn, "state");
+                        let detail = text(&conn, "detail");
+                        let enabled = conn["enabled"] == true;
+                        let has_secret = conn["has_secret"] == true;
+                        let secret_env = text(&conn, "secret_env");
+                        let caps = &conn["capabilities"];
+                        let linking = caps["linking"] == true;
+                        let notices_cap = caps["notices"] == true;
+                        let intake = caps["intake"] == true;
+                        let commands = caps["commands"] == true;
+                        let poll = text(&conn, "poll_seconds");
+                        let last_poll = text(&conn, "last_poll");
+                        let last_error = text(&conn, "last_error");
+                        let sent = conn["notices_sent"].as_u64().unwrap_or(0);
+                        let shared = conn["intake_shared"].as_u64().unwrap_or(0);
+                        let cmds = conn["commands_handled"].as_u64().unwrap_or(0);
+                        let chats = conn["intake_chats"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let named = vec![("name".to_string(), json!(name))];
+                        let mut edit_vals = vec![
+                            value("enabled", flag_str(enabled)),
+                            value("linking", flag_str(linking)),
+                            value("notices", flag_str(notices_cap)),
+                            value("intake", flag_str(intake)),
+                            value("commands", flag_str(commands)),
+                            value("poll_seconds", poll.clone()),
+                            value("intake_prompt", text(&conn, "intake_prompt")),
+                        ];
+                        if kind == "telegram" {
+                            edit_vals.push(value("intake_chats", chats));
+                        } else if kind == "google" {
+                            edit_vals.push(value("client_id", text(&conn, "client_id")));
+                        } else if kind == "microsoft365" {
+                            edit_vals.push(value("tenant_id", text(&conn, "tenant_id")));
+                            edit_vals.push(value("client_id", text(&conn, "client_id")));
+                        }
+                        let mut edit_when = Vec::new();
+                        if kind != "telegram" {
+                            edit_when.push(When::new("intake_chats", "enabled", &[]));
+                        }
+                        if kind == "telegram" {
+                            edit_when.push(When::new("client_id", "enabled", &[]));
+                        }
+                        if kind != "microsoft365" {
+                            edit_when.push(When::new("tenant_id", "enabled", &[]));
+                        }
+                        rsx! {
+                            section { class: "panel", key: "{name}",
+                                div { class: "head",
+                                    h3 { "{name} " span { class: "muted small", "{kind} ({platform})" } }
+                                    span { class: "state {state}", "{state}" }
+                                }
+                                if !detail.is_empty() {
+                                    p { class: "muted small", "{detail}" }
+                                }
+                                div { class: "tags",
+                                    if linking { span { class: "tag", "linking" } }
+                                    if notices_cap { span { class: "tag", "notices" } }
+                                    if intake { span { class: "tag", "intake" } }
+                                    if commands { span { class: "tag", "commands" } }
+                                    span { class: "tag",
+                                        if has_secret {
+                                            "secret set ({secret_env})"
+                                        } else {
+                                            "secret missing"
+                                        }
+                                    }
+                                    span { class: "tag", "poll {poll}s" }
+                                }
+                                p { class: "muted small",
+                                    "Notices sent: {sent} · Intake shared: {shared} · Commands handled: {cmds}"
+                                    if !last_poll.is_empty() { " · Last poll: {when(&last_poll)}" }
+                                }
+                                if !last_error.is_empty() {
+                                    p { class: "error small", "Last error: {last_error}" }
+                                }
+                                details {
+                                    summary { "Edit" }
+                                    OpForm {
+                                        op: "connector.set",
+                                        fixed: named.clone(),
+                                        values: edit_vals,
+                                        picks: vec![
+                                            toggle_pick("enabled"),
+                                            toggle_pick("linking"),
+                                            toggle_pick("notices"),
+                                            toggle_pick("intake"),
+                                            toggle_pick("commands"),
+                                        ],
+                                        when: edit_when,
+                                        submit: "Save",
+                                        saved: true,
+                                        on_done: move |_| reload(),
+                                    }
+                                }
+                                details {
+                                    summary { "Secret" }
+                                    OpForm {
+                                        op: "connector.secret",
+                                        fixed: named.clone(),
+                                        values: vec![value("secret_env", secret_env)],
+                                        submit: "Update secret",
+                                        clear: true,
+                                        saved: true,
+                                        on_done: move |_| reload(),
+                                    }
+                                }
+                                OpForm {
+                                    op: "connector.remove",
+                                    fixed: named,
+                                    submit: "Remove",
+                                    danger: true,
+                                    confirm: "Remove connector {name}?",
+                                    quiet: true,
+                                    on_done: move |_| reload(),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })}
+        section { class: "panel",
+            h3 { "Add a connector" }
+            OpForm {
+                op: "connector.add",
+                values: vec![
+                    value("type", "telegram"),
+                    value("linking", true),
+                    value("notices", true),
+                    value("poll_seconds", "30"),
+                ],
+                picks: vec![Pick::named(
+                    "type",
+                    &[
+                        ("telegram", "Telegram (bot)"),
+                        ("google", "Google (Gmail, Calendar, …)"),
+                        ("microsoft365", "Microsoft 365 (Mail, Calendar, …)"),
+                    ],
+                )],
+                when: vec![
+                    When::new("intake_chats", "type", &["telegram"]),
+                    When::new("client_id", "type", &["google", "microsoft365"]),
+                    When::new("tenant_id", "type", &["microsoft365"]),
+                ],
+                submit: "Add connector",
+                clear: true,
+                on_done: move |_| reload(),
+            }
+        }
+        div { class: "columns",
+            section { class: "panel",
+                h3 { "Send a notice" }
+                p { class: "muted", "Test delivery to a person's verified linked connectors." }
+                OpForm {
+                    op: "connector.notify",
+                    values: vec![value("kind", "reminder")],
+                    picks: vec![Pick::named(
+                        "kind",
+                        &[
+                            ("reminder", "Reminder"),
+                            ("system", "System"),
+                            ("task-question", "Task question"),
+                            ("task-needs-choice", "Task needs choice"),
+                            ("task-done", "Task done"),
+                            ("task-failed", "Task failed"),
+                        ],
+                    )],
+                    submit: "Send notice",
+                    clear: true,
+                    on_done: move |_| {
+                        listed.restart();
+                        notices.restart();
+                    },
+                }
+            }
+            section { class: "panel",
+                div { class: "head",
+                    h3 { "Recent notices" }
+                    button { class: "small plain", onclick: move |_| notices.restart(), "Refresh" }
+                }
+                {loaded(&notices.read(), |out| {
+                    let list = out["notices"].as_array().cloned().unwrap_or_default();
+                    if list.is_empty() {
+                        return rsx! { p { class: "muted", "No notices delivered yet." } };
+                    }
+                    rsx! {
+                        table {
+                            thead { tr { th { "When" } th { "User" } th { "Connector" } th { "Title" } th { "Status" } } }
+                            tbody {
+                                for n in list {
+                                    tr { key: "{text(&n, \"id\")}",
+                                        td { class: "muted small", "{when(&text(&n, \"at\"))}" }
+                                        td { "{text(&n, \"user\")}" }
+                                        td { "{text(&n, \"connector\")}" }
+                                        td {
+                                            "{text(&n, \"title\")}"
+                                            if !text(&n, "error").is_empty() {
+                                                div { class: "error small", "{text(&n, \"error\")}" }
+                                            }
+                                        }
+                                        td { span { class: "state {text(&n, \"status\")}", "{text(&n, \"status\")}" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })}
             }
         }
     }

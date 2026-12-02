@@ -266,6 +266,55 @@ struct WorkerOperate {
     input: Option<Value>,
 }
 
+#[derive(Deserialize)]
+struct SendNotice {
+    user: Option<String>,
+    kind: Option<String>,
+    title: String,
+    body: String,
+    ref_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListNotices {
+    user: Option<String>,
+    limit: Option<u64>,
+}
+
+const NOTIFY_FIELDS: &[Field] = &[
+    Field::text(
+        "user",
+        "Account to notify (admins may name any account; defaults to yourself).",
+    ),
+    Field::new(
+        "kind",
+        Kind::Choice(&[
+            "reminder",
+            "system",
+            "task-question",
+            "task-needs-choice",
+            "task-done",
+            "task-failed",
+        ]),
+        "Notice kind; `reminder` when left out.",
+    ),
+    Field::text("title", "Short notice title.").required(),
+    Field::text("body", "Notice body.").required(),
+    Field::text("ref_id", "Optional reference such as project/task-id."),
+];
+
+const NOTICES_FIELDS: &[Field] = &[
+    Field::text(
+        "user",
+        "Filter by account (admins only; non-admins always see their own notices).",
+    ),
+    Field::new(
+        "limit",
+        Kind::Number,
+        "Maximum recent notices to return (default 50).",
+    ),
+];
+
 /// The operations the running hub answers.
 pub(crate) fn operations() -> Vec<Operation<HubContext>> {
     vec![
@@ -579,6 +628,129 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
                     )));
                 }
                 Ok(out)
+            },
+        ),
+        operation(
+            Spec {
+                name: "connector.available",
+                summary: "Enabled connectors available for account linking and notices.",
+                access: SIGNED,
+                input: &[],
+            },
+            |c: &HubContext, _: &Caller, _: Nothing| {
+                let list = match c.connectors() {
+                    Some(m) => m.available(),
+                    None => Vec::new(),
+                };
+                Ok(json!({ "connectors": list }))
+            },
+        ),
+        operation(
+            Spec {
+                name: "connector.notify",
+                summary: "Deliver a notice to a person's verified linked connectors.",
+                access: Access::Session,
+                input: NOTIFY_FIELDS,
+            },
+            |c: &HubContext, caller: &Caller, input: SendNotice| {
+                let manager = c.connectors().ok_or_else(|| {
+                    Error::new(
+                        ensemble_ops::Code::Unavailable,
+                        "only the running hub delivers notices; start it with `ensemble-hub serve`",
+                    )
+                })?;
+                let (self_name, is_admin) = match caller {
+                    Caller::Local => (None, true),
+                    Caller::Account {
+                        name, permissions, ..
+                    } => (Some(name.as_str()), permissions.iter().any(|p| p == "admin")),
+                    _ => {
+                        return Err(Error::new(
+                            ensemble_ops::Code::Forbidden,
+                            "only a signed-in session may send a notice",
+                        ));
+                    }
+                };
+                let target = match input.user.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(u) if Some(u) == self_name || is_admin => u.to_string(),
+                    Some(_) => {
+                        return Err(Error::new(
+                            ensemble_ops::Code::Forbidden,
+                            "only an admin may send a notice to another account",
+                        ));
+                    }
+                    None => self_name
+                        .ok_or_else(|| Error::invalid("`user` is required").on("user"))?
+                        .to_string(),
+                };
+                let kind = match input.kind.as_deref() {
+                    None => crate::connectors::NoticeKind::Reminder,
+                    Some(k) => crate::connectors::NoticeKind::parse(k).ok_or_else(|| {
+                        Error::invalid(format!("unknown notice kind '{k}'")).on("kind")
+                    })?,
+                };
+                let notice = crate::connectors::Notice {
+                    kind,
+                    title: input.title.trim().to_string(),
+                    body: input.body.trim().to_string(),
+                    ref_id: input
+                        .ref_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                };
+                if notice.title.is_empty() {
+                    return Err(Error::invalid("`title` must not be empty").on("title"));
+                }
+                if notice.body.is_empty() {
+                    return Err(Error::invalid("`body` must not be empty").on("body"));
+                }
+                let deliveries = manager.notify(&target, &notice).map_err(Error::failed)?;
+                Ok(json!({ "user": target, "deliveries": deliveries }))
+            },
+        ),
+        operation(
+            Spec {
+                name: "connector.notices",
+                summary: "Recent outbound notice delivery log.",
+                access: SIGNED,
+                input: NOTICES_FIELDS,
+            },
+            |c: &HubContext, caller: &Caller, input: ListNotices| {
+                let manager = c.connectors().ok_or_else(|| {
+                    Error::new(
+                        ensemble_ops::Code::Unavailable,
+                        "only the running hub reads the notice log",
+                    )
+                })?;
+                let (self_name, is_admin) = match caller {
+                    Caller::Local => (None, true),
+                    Caller::Account {
+                        name, permissions, ..
+                    } => (Some(name.as_str()), permissions.iter().any(|p| p == "admin")),
+                    _ => {
+                        return Err(Error::new(
+                            ensemble_ops::Code::Forbidden,
+                            "only a signed-in account may view notices",
+                        ));
+                    }
+                };
+                let filter_user: Option<String> = if is_admin {
+                    input
+                        .user
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                } else {
+                    self_name.map(str::to_string)
+                };
+                let limit = input.limit.unwrap_or(50) as usize;
+                let notices = manager
+                    .recent_notices(filter_user.as_deref(), limit)
+                    .map_err(Error::failed)?;
+                Ok(json!({ "notices": notices }))
             },
         ),
     ]

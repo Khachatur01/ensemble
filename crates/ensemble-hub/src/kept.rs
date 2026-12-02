@@ -10,8 +10,9 @@
 
 use ensemble_config::kept::{Change, Keep};
 use ensemble_config::{
-    EmbedSetting, Hub, HubSettings, IntakeFilterSetting, IntegrationSetting, ModelSetting,
-    ModelsSetting, Permission, PickerQuestion, RegistrationSetting, TaskPickerSetting, WhenNone,
+    ConnectorCapabilities, ConnectorKind, ConnectorSetting, EmbedSetting, Hub, HubSettings,
+    IntakeFilterSetting, IntegrationSetting, ModelSetting, ModelsSetting, Permission,
+    PickerQuestion, RegistrationSetting, TaskPickerSetting, WhenNone,
 };
 use ensemble_core::state::HubDir;
 use ensemble_store::kept::{
@@ -49,6 +50,30 @@ CREATE TABLE IF NOT EXISTS tokens (
     kind TEXT NOT NULL,
     scopes TEXT,
     expires TEXT,
+    made TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS people_profiles (
+    user TEXT PRIMARY KEY,
+    display_name TEXT,
+    about TEXT
+);
+CREATE TABLE IF NOT EXISTS people_identities (
+    platform TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    user TEXT NOT NULL,
+    handle TEXT,
+    status TEXT NOT NULL,
+    verified_at TEXT,
+    verified_by TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (platform, external_id)
+);
+CREATE TABLE IF NOT EXISTS people_challenges (
+    sha256 TEXT PRIMARY KEY,
+    user TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    connector TEXT,
+    expires TEXT NOT NULL,
     made TEXT NOT NULL
 );
 ";
@@ -101,6 +126,18 @@ CREATE TABLE IF NOT EXISTS integrations (
     dir TEXT NOT NULL,
     label TEXT NOT NULL,
     poll_seconds INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS connectors (
+    name TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    linking INTEGER NOT NULL,
+    notices INTEGER NOT NULL,
+    intake INTEGER NOT NULL,
+    commands INTEGER NOT NULL,
+    secret_env TEXT,
+    poll_seconds INTEGER NOT NULL,
+    intake_prompt TEXT
 );
 ";
 
@@ -235,6 +272,37 @@ impl Keep<HubSettings> for HubStore {
                     },
                 );
             }
+            let mut connectors = BTreeMap::new();
+            for row in rows(
+                c,
+                "SELECT name, kind, enabled, linking, notices, intake, commands, secret_env, poll_seconds, intake_prompt FROM connectors",
+                vec![],
+            )
+            .await?
+            {
+                let name = some_text(&row[0], "connectors.name")?;
+                let at = format!("connectors.{name}");
+                let kind: ConnectorKind =
+                    serde_json::from_str(&some_text(&row[1], &at)?)
+                        .map_err(|e| format!("{at}.kind: {e}"))?;
+                let flag = |v: &Value| matches!(v, Value::Integer(n) if *n != 0);
+                connectors.insert(
+                    name,
+                    ConnectorSetting {
+                        kind,
+                        enabled: flag(&row[2]),
+                        capabilities: ConnectorCapabilities {
+                            linking: flag(&row[3]),
+                            notices: flag(&row[4]),
+                            intake: flag(&row[5]),
+                            commands: flag(&row[6]),
+                        },
+                        secret_env: text(&row[7]),
+                        poll_seconds: num(&row[8], &at)?,
+                        intake_prompt: text(&row[9]),
+                    },
+                );
+            }
             let registration = match some_text(&r[1], "registration")?.as_str() {
                 "closed" => RegistrationSetting::Closed,
                 "approval" => RegistrationSetting::Approval {
@@ -313,6 +381,7 @@ impl Keep<HubSettings> for HubStore {
                 vault_remote: text(&r[17]),
                 integrations,
                 task_picker,
+                connectors,
             }))
         })
     }
@@ -368,6 +437,7 @@ impl Keep<HubSettings> for HubStore {
             ("DELETE FROM roles", vec![]),
             ("DELETE FROM models", vec![]),
             ("DELETE FROM integrations", vec![]),
+            ("DELETE FROM connectors", vec![]),
             ("DELETE FROM picker_questions", vec![]),
         ];
         for (name, permissions) in &s.roles {
@@ -405,6 +475,25 @@ impl Keep<HubSettings> for HubStore {
                     txt(dir),
                     txt(label),
                     int(*poll_seconds),
+                ],
+            ));
+        }
+        for (name, c) in &s.connectors {
+            let kind = serde_json::to_string(&c.kind).map_err(|e| e.to_string())?;
+            let bit = |b: bool| Value::Integer(i64::from(b));
+            statements.push((
+                "INSERT INTO connectors (name, kind, enabled, linking, notices, intake, commands, secret_env, poll_seconds, intake_prompt) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                vec![
+                    txt(name),
+                    txt(&kind),
+                    bit(c.enabled),
+                    bit(c.capabilities.linking),
+                    bit(c.capabilities.notices),
+                    bit(c.capabilities.intake),
+                    bit(c.capabilities.commands),
+                    c.secret_env.as_deref().map_or(Value::Null, txt),
+                    int(c.poll_seconds),
+                    c.intake_prompt.as_deref().map_or(Value::Null, txt),
                 ],
             ));
         }

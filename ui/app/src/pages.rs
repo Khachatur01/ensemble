@@ -261,18 +261,22 @@ pub fn Home() -> Element {
                     p { "Browse notes and their graph, recall a topic, share what is worth keeping, or clear the review queue." }
                 }
             }
+            Link { class: "card", to: Route::People {},
+                h2 { "People" }
+                p { "Active accounts, what each works on, and verified outside accounts." }
+            }
             Link { class: "card", to: Route::Account {},
                 h2 { "Account" }
-                p { "Your tokens, join codes and password." }
+                p { "Your profile, linked outside accounts, tokens, join codes and password." }
             }
             if me.can("admin") {
                 Link { class: "card", to: Route::Users {},
                     h2 { "Users" }
-                    p { "Accounts and sign-ups." }
+                    p { "Accounts, sign-ups and outside identities." }
                 }
                 Link { class: "card", to: Route::Settings {},
                     h2 { "Settings" }
-                    p { "The hub, roles, models, the knowledge base, tracker integrations and the task picker." }
+                    p { "The hub, roles, models, the knowledge base, tracker integrations, connectors and the task picker." }
                 }
             }
         }
@@ -834,6 +838,7 @@ pub fn Account() -> Element {
         p { class: "muted",
             "Role {text(&me.0, \"role\")}; in the tracker, {text(&me.0, \"tracker_name\")}."
         }
+        crate::people::MyProfileAndIdentities {}
         h2 { "Access tokens" }
         p { class: "muted",
             "For your agents (as the API key of the hub's MCP), workers and scripts. Each is shown once."
@@ -1069,6 +1074,19 @@ pub fn UserPage(name: String) -> Element {
                     dt { "Password" } dd { if out["has_password"] == true { "set" } else { "none: signs in with a token" } }
                     dt { "Tokens" } dd { "{text(out, \"tokens\")}" }
                     dt { "In the tracker" } dd { "{tracker}" }
+                    if !text(out, "display_name").is_empty() {
+                        dt { "Display name" } dd { "{text(out, \"display_name\")}" }
+                    }
+                    if !text(out, "about").is_empty() {
+                        dt { "Works on" } dd { "{text(out, \"about\")}" }
+                    }
+                }
+                if !pending {
+                    crate::people::AdminPersonPanel {
+                        name: name.clone(),
+                        out: out.clone(),
+                        on_changed: move |_| user.restart(),
+                    }
                 }
                 div { class: "grid",
                     if pending {

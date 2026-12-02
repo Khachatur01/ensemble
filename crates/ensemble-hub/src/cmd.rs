@@ -356,8 +356,16 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
             .with_notes(notes);
         inboxes.push(Box::leak(Box::new(inbox)));
     }
+    // Connectors manager: account linking, notices, knowledge intake & commands.
+    let connectors = std::sync::Arc::new(crate::connectors::Manager::new(
+        &dir.core(),
+        &dir.connectors(),
+        hub.accounts.roles.clone(),
+    ));
+    connectors.apply(&hub.modules.connectors);
     // What a task's run reported when it was done is shared, so the vault
-    // learns from the work as from what people share.
+    // learns from the work as from what people share; task milestones also
+    // notify the task's owner through any verified notice-capable connector.
     let tasks = crate::board::Service::new(&dir.tasks())
         .with_notes(notes)
         .on_done(|user, project, task| {
@@ -374,11 +382,51 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
                 ),
                 Err(e) => eprintln!("ensemble: knowledge: task {id} of {user} was not shared: {e}"),
             }
+        })
+        .on_ended({
+            let connectors = connectors.clone();
+            move |user, project, task| {
+                let status = task.outcome.as_ref().map(|o| o.status);
+                let kind = match status {
+                    Some(ensemble_tasks::tasks::Status::Done) => crate::connectors::NoticeKind::TaskDone,
+                    Some(ensemble_tasks::tasks::Status::Failed) => crate::connectors::NoticeKind::TaskFailed,
+                    _ => return,
+                };
+                let id = &task.task.ticket.id;
+                let title = &task.task.ticket.title;
+                let _ = connectors.notify(
+                    user,
+                    &crate::connectors::Notice {
+                        kind,
+                        title: format!("{project}/{id}: {title}"),
+                        body: format!(
+                            "Task {id} in {project} finished with status {}.",
+                            status.map(|s| s.as_str()).unwrap_or("ended")
+                        ),
+                        ref_id: Some(format!("{project}/{id}")),
+                    },
+                );
+            }
+        })
+        .on_question({
+            let connectors = connectors.clone();
+            move |user, project, id, title, question| {
+                let _ = connectors.notify(
+                    user,
+                    &crate::connectors::Notice {
+                        kind: crate::connectors::NoticeKind::TaskQuestion,
+                        title: format!("Question on {project}/{id}: {title}"),
+                        body: question.to_string(),
+                        ref_id: Some(format!("{project}/{id}")),
+                    },
+                );
+            }
         });
     let tasks: &'static crate::board::Service = Box::leak(Box::new(tasks));
     let server = crate::server::Server::new(memory, &hub.accounts.roles, hub.accounts.rules, &dir)
         .with_tasks(tasks)
-        .with_calls(calls.clone());
+        .with_calls(calls.clone())
+        .with_connectors(connectors.clone());
     server.operations().1.listening(listen);
     // `worker.models` lists what the connected workers share.
     server.operations().1.when_serving(move || {
@@ -401,11 +449,26 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
     server.answer_operations();
     // The task picker chooses the assignment of each task of the workers
     // connected now.
-    let dispatcher = crate::dispatch::Dispatcher::new(&dir.tasks(), move || server.routes.now());
+    let dispatcher = crate::dispatch::Dispatcher::new(&dir.tasks(), move || server.routes.now())
+        .on_needs_choice({
+            let connectors = connectors.clone();
+            move |user, project, id, title, why| {
+                let _ = connectors.notify(
+                    user,
+                    &crate::connectors::Notice {
+                        kind: crate::connectors::NoticeKind::TaskNeedsChoice,
+                        title: format!("Choice needed on {project}/{id}: {title}"),
+                        body: why.to_string(),
+                        ref_id: Some(format!("{project}/{id}")),
+                    },
+                );
+            }
+        });
     dispatcher.apply(hub.modules.tasks.task_picker.as_ref(), &hub.llm.direct);
     let dispatcher: &'static crate::dispatch::Dispatcher = Box::leak(Box::new(dispatcher));
     // A change to its settings, or to a key they name: used at once where it
     // can be, else it starts again.
+    let reload_connectors = connectors.clone();
     server.operations().1.when_changed(move || {
         let now = match kept::load(&dir) {
             Ok(now) => now,
@@ -424,6 +487,8 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
         loopback.set_names(now.llm.routes());
         memory.apply(&now);
         dispatcher.apply(now.modules.tasks.task_picker.as_ref(), &now.llm.direct);
+        reload_connectors.apply_roles(now.accounts.roles.clone());
+        reload_connectors.apply(&now.modules.connectors);
         Some("The running hub uses it now.".into())
     });
     std::thread::scope(|scope| {
@@ -434,6 +499,7 @@ fn serve_once(ctx: &Ctx, listen: SocketAddr) -> Result<(), String> {
         });
         scope.spawn(|| memory.work(&STOP, &say));
         scope.spawn(|| dispatcher.work(&STOP, &say));
+        scope.spawn(|| connectors.work(memory, Some(tasks), &STOP, &say));
         for inbox in &inboxes {
             scope.spawn(|| inbox.work(&STOP, &say));
         }
