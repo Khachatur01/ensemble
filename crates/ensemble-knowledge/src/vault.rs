@@ -212,6 +212,17 @@ pub struct Processed {
     pub at: String,
 }
 
+/// One item waiting in `review/`, paired with the visibility of its share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub share_id: String,
+    pub title: String,
+    pub text: String,
+    pub audience: Audience,
+    pub shared_by: Option<String>,
+    pub at: Option<String>,
+}
+
 impl Vault {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Vault { root: root.into() }
@@ -341,6 +352,13 @@ impl Vault {
         out
     }
 
+    pub fn share(&self, id: &str) -> Option<Share> {
+        if !plain_id(id) {
+            return None;
+        }
+        read_share(&self.share_path(id))
+    }
+
     /// Every note, by slug.
     pub fn notes(&self) -> Vec<Note> {
         let mut out: Vec<Note> = entries(&self.notes_dir())
@@ -353,6 +371,9 @@ impl Vault {
     }
 
     pub fn note(&self, slug: &str) -> Option<Note> {
+        if !plain_id(slug) {
+            return None;
+        }
         read_note(&self.notes_dir().join(format!("{slug}.md")))
     }
 
@@ -399,6 +420,65 @@ impl Vault {
             .iter()
             .filter(|p| p.extension().is_some_and(|e| e == "md"))
             .count()
+    }
+
+    /// Every item waiting in `review/`, newest share first.
+    pub fn reviews(&self) -> Vec<Review> {
+        let mut out: Vec<Review> = entries(&self.review_dir())
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .filter_map(|p| {
+                let id = p.file_stem()?.to_string_lossy().into_owned();
+                self.review(&id)
+            })
+            .collect();
+        out.sort_by(|a, b| b.share_id.cmp(&a.share_id));
+        out
+    }
+
+    /// One review item by its share id, with the audience of its share so
+    /// private items are never shown to another account.
+    pub fn review(&self, share_id: &str) -> Option<Review> {
+        if !plain_id(share_id) {
+            return None;
+        }
+        let path = self.review_dir().join(format!("{share_id}.md"));
+        let text = fs::read_to_string(&path).ok()?;
+        let share = self.share(share_id);
+        let title = share
+            .as_ref()
+            .map(|s| s.title.clone())
+            .or_else(|| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix("# ").map(|t| t.trim().to_string()))
+            })
+            .unwrap_or_else(|| share_id.to_string());
+        let audience = match &share {
+            Some(s) => Audience::of(s),
+            // No share file to establish visibility: never leak to others.
+            None => Audience::Only(String::new()),
+        };
+        Some(Review {
+            share_id: share_id.to_string(),
+            title,
+            text: text.trim().to_string(),
+            audience,
+            shared_by: share.as_ref().map(|s| s.shared_by.clone()),
+            at: share.as_ref().map(|s| s.at.clone()),
+        })
+    }
+
+    /// Remove `review/<share_id>.md`; returns whether it existed.
+    pub fn remove_review(&self, share_id: &str) -> Result<bool, String> {
+        if !plain_id(share_id) {
+            return Ok(false);
+        }
+        let path = self.review_dir().join(format!("{share_id}.md"));
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("cannot remove {}: {e}", path.display())),
+        }
     }
 
     /// What the pipeline has done, in order.
@@ -753,6 +833,39 @@ fn read_note(path: &Path) -> Option<Note> {
 }
 
 const RELATED: &str = "## Related";
+
+/// Every note slug `note` links to, from its `related` list and any inline
+/// `[[slug]]` wikilinks in its body, deduplicated in order, without self-links.
+pub fn links_in(note: &Note) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |slug: &str| {
+        let slug = slug
+            .split(['|', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches(".md");
+        if plain_id(slug) && slug != note.slug && !out.iter().any(|s| s == slug) {
+            out.push(slug.to_string());
+        }
+    };
+    for r in &note.related {
+        push(r);
+    }
+    let mut rest = note.body.as_str();
+    while let Some(start) = rest.find("[[") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("]]") else { break };
+        push(&after[..end]);
+        rest = &after[end + 2..];
+    }
+    out
+}
+
+/// Whether `id` is a single safe file stem (no path separators or traversal).
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\']) && !id.contains("..")
+}
 
 /// The `## Related` list after a note's body; nothing when it relates to none.
 fn related_section(related: &[String]) -> String {
@@ -1195,5 +1308,60 @@ mod tests {
         assert!(vault.notes().is_empty() && vault.log().is_empty());
         assert_eq!(vault.review_count(), 0);
         assert_eq!(vault.shares().len(), 1, "shares are never cleared");
+    }
+
+    #[test]
+    fn links_in_combines_related_and_inline_wikilinks_without_duplicates_or_traversal() {
+        let note = Note {
+            slug: "ports".into(),
+            kind: "fact".into(),
+            title: "Ports".into(),
+            tags: Vec::new(),
+            audience: Audience::Hub,
+            sources: Vec::new(),
+            shared_by: Vec::new(),
+            pipeline: 1,
+            updated: "2026-11-10T00:00:00Z".into(),
+            body: "See [[deploys|deploy guide]], [[ports]] (self), [[db#replica]], [[deploys.md]], and [[../secret]]."
+                .into(),
+            related: vec!["runbook".into(), "deploys".into()],
+        };
+        assert_eq!(links_in(&note), vec!["runbook", "deploys", "db"]);
+    }
+
+    #[test]
+    fn reviews_follow_their_share_audience_and_reject_traversal() {
+        let tmp = TempDir::new();
+        let vault = Vault::new(tmp.0.join("vault"));
+        vault.init().unwrap();
+        let priv_share = vault
+            .add_share("Ana", None, None, Visibility::Private, "Secret note", "x")
+            .unwrap();
+        let hub_share = vault
+            .add_share("Ana", None, None, Visibility::Hub, "Team note", "y")
+            .unwrap();
+        vault.write_review(&priv_share, "ambiguous", "details").unwrap();
+        vault.write_review(&hub_share, "unreadable", "bad json").unwrap();
+        // A review file with no matching share stays private to no one.
+        fs::write(vault.review_dir().join("orphan.md"), "orphan").unwrap();
+
+        let reviews = vault.reviews();
+        assert_eq!(reviews.len(), 3);
+        let r_priv = vault.review(&priv_share.id).unwrap();
+        assert_eq!(r_priv.audience, Audience::Only("Ana".into()));
+        assert_eq!(r_priv.title, "Secret note");
+        let r_hub = vault.review(&hub_share.id).unwrap();
+        assert_eq!(r_hub.audience, Audience::Hub);
+        let r_orphan = vault.review("orphan").unwrap();
+        assert_eq!(r_orphan.audience, Audience::Only(String::new()));
+        assert!(!r_orphan.audience.sees("Ana"));
+
+        assert!(vault.note("../README").is_none());
+        assert!(vault.review("../README").is_none());
+        assert!(vault.share("../README").is_none());
+        assert!(!vault.remove_review("../README").unwrap());
+        assert!(vault.remove_review(&priv_share.id).unwrap());
+        assert!(!vault.remove_review(&priv_share.id).unwrap());
+        assert!(vault.review(&priv_share.id).is_none());
     }
 }

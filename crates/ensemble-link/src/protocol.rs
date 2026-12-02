@@ -52,6 +52,16 @@ pub const HELLO: &str = "hello";
 pub const SHARE: &str = "share";
 /// The notes about a topic: `{query}`.
 pub const RECALL: &str = "recall";
+/// Every note in the vault the signed-in account may see, with its links: `{}`.
+pub const NOTES: &str = "notes";
+/// One visible note, with its body, links and backlinks: `{slug}`.
+pub const NOTE: &str = "note";
+/// Every item waiting in `review/` the signed-in account may see: `{}`.
+pub const REVIEWS: &str = "reviews";
+/// One visible review item and its original share: `{share_id}`.
+pub const REVIEW: &str = "review";
+/// Dismiss one visible review item: `{share_id}`.
+pub const REVIEW_DISMISS: &str = "review_dismiss";
 
 /// The tasks the hub keeps for the signed-in account, by project (a working
 /// folder's name). Each of these takes `{project, ...}` and needs the `tasks`

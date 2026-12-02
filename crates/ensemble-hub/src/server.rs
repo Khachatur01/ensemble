@@ -23,8 +23,9 @@ use ensemble_config::Permission;
 use ensemble_core::runtime::{self, blocking};
 use ensemble_knowledge::Memory;
 use ensemble_link::protocol::{
-    Event, HELLO, JOIN, LOGIN, PATH as LINK, RECALL, Reply, Request, SHARE, TASK_METHODS, VERSION,
-    VERSION_HEADER, WORKER, WORKER_BUSY, WORKER_RESULT, WORKERS,
+    Event, HELLO, JOIN, LOGIN, NOTE, NOTES, PATH as LINK, RECALL, REVIEW, REVIEW_DISMISS, REVIEWS,
+    Reply, Request, SHARE, TASK_METHODS, VERSION, VERSION_HEADER, WORKER, WORKER_BUSY,
+    WORKER_RESULT, WORKERS,
 };
 use ensemble_ops::Caller;
 use futures_util::SinkExt;
@@ -534,6 +535,17 @@ impl<'a> Server<'a> {
             }),
             RECALL => may(Permission::Recall)
                 .and_then(|()| Ok(json!({ "text": self.memory.recall_as(user, text("query")?) }))),
+            NOTES => may(Permission::Recall).map(|()| self.notes_listed(user)),
+            NOTE => may(Permission::Recall).and_then(|()| Ok(self.note_detail(user, text("slug")?))),
+            REVIEWS => may(Permission::Recall).map(|()| self.reviews_listed(user)),
+            REVIEW => {
+                may(Permission::Recall).and_then(|()| Ok(self.review_detail(user, text("share_id")?)))
+            }
+            REVIEW_DISMISS => may(Permission::Share).and_then(|()| {
+                let share_id = text("share_id")?;
+                let dismissed = self.memory.dismiss_review_as(user, share_id)?;
+                Ok(json!({ "share_id": share_id, "dismissed": dismissed }))
+            }),
             method if TASK_METHODS.contains(&method) => {
                 may(Permission::Tasks).and_then(|()| match self.tasks {
                     Some(tasks) => self.ask_tasks(tasks, user, method, &req.params),
@@ -554,6 +566,152 @@ impl<'a> Server<'a> {
 }
 
 impl Server<'_> {
+    /// Every note in the vault `user` may see, with outgoing links filtered to
+    /// notes `user` may see too, plus counts per kind.
+    fn notes_listed(&self, user: &str) -> Value {
+        let visible = self.memory.notes_as(user);
+        let slugs: std::collections::HashSet<&str> =
+            visible.iter().map(|n| n.slug.as_str()).collect();
+        let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
+        let notes: Vec<Value> = visible
+            .iter()
+            .map(|n| {
+                *by_kind.entry(n.kind.clone()).or_default() += 1;
+                let (visibility, owner) = audience_fields(&n.audience);
+                let links: Vec<String> = ensemble_knowledge::links_in(n)
+                    .into_iter()
+                    .filter(|s| slugs.contains(s.as_str()))
+                    .collect();
+                json!({
+                    "slug": n.slug,
+                    "kind": n.kind,
+                    "title": n.title,
+                    "tags": n.tags,
+                    "visibility": visibility,
+                    "owner": owner,
+                    "shared_by": n.shared_by,
+                    "updated": n.updated,
+                    "links": links,
+                    "sources": n.sources,
+                })
+            })
+            .collect();
+        let kinds: Vec<Value> = by_kind
+            .into_iter()
+            .map(|(kind, count)| json!({ "kind": kind, "count": count }))
+            .collect();
+        json!({ "notes": notes, "kinds": kinds })
+    }
+
+    /// One visible note with its body, visible outgoing links and visible
+    /// backlinks, or `{note: null}` when absent or not visible.
+    fn note_detail(&self, user: &str, slug: &str) -> Value {
+        let Some(note) = self.memory.note_as(user, slug) else {
+            return json!({ "note": Value::Null, "backlinks": [] });
+        };
+        let visible = self.memory.notes_as(user);
+        let slugs: std::collections::HashSet<&str> =
+            visible.iter().map(|n| n.slug.as_str()).collect();
+        let links: Vec<String> = ensemble_knowledge::links_in(&note)
+            .into_iter()
+            .filter(|s| slugs.contains(s.as_str()))
+            .collect();
+        let backlinks: Vec<Value> = visible
+            .iter()
+            .filter(|other| {
+                other.slug != note.slug
+                    && ensemble_knowledge::links_in(other)
+                        .iter()
+                        .any(|s| s == &note.slug)
+            })
+            .map(|other| {
+                json!({
+                    "slug": other.slug,
+                    "kind": other.kind,
+                    "title": other.title,
+                })
+            })
+            .collect();
+        let (visibility, owner) = audience_fields(&note.audience);
+        json!({
+            "note": {
+                "slug": note.slug,
+                "kind": note.kind,
+                "title": note.title,
+                "tags": note.tags,
+                "visibility": visibility,
+                "owner": owner,
+                "sources": note.sources,
+                "shared_by": note.shared_by,
+                "pipeline": note.pipeline,
+                "updated": note.updated,
+                "body": note.body,
+                "links": links,
+            },
+            "backlinks": backlinks,
+        })
+    }
+
+    /// Every review item waiting in `review/` that `user` may see.
+    fn reviews_listed(&self, user: &str) -> Value {
+        let reviews: Vec<Value> = self
+            .memory
+            .reviews_as(user)
+            .into_iter()
+            .map(|r| {
+                let (visibility, owner) = audience_fields(&r.audience);
+                let excerpt: String = r
+                    .text
+                    .lines()
+                    .find(|l| l.starts_with("## "))
+                    .map(|l| l.trim_start_matches('#').trim().to_string())
+                    .unwrap_or_else(|| r.text.chars().take(140).collect());
+                json!({
+                    "share_id": r.share_id,
+                    "title": r.title,
+                    "visibility": visibility,
+                    "owner": owner,
+                    "shared_by": r.shared_by,
+                    "at": r.at,
+                    "excerpt": excerpt,
+                })
+            })
+            .collect();
+        json!({ "reviews": reviews })
+    }
+
+    /// One visible review item and its original share.
+    fn review_detail(&self, user: &str, share_id: &str) -> Value {
+        let Some((r, share)) = self.memory.review_as(user, share_id) else {
+            return json!({ "review": Value::Null, "share": Value::Null });
+        };
+        let (visibility, owner) = audience_fields(&r.audience);
+        let share = share.map(|s| {
+            json!({
+                "id": s.id,
+                "at": s.at,
+                "shared_by": s.shared_by,
+                "client": s.client,
+                "project": s.project,
+                "visibility": s.visibility.as_str(),
+                "title": s.title,
+                "text": s.text,
+            })
+        });
+        json!({
+            "review": {
+                "share_id": r.share_id,
+                "title": r.title,
+                "visibility": visibility,
+                "owner": owner,
+                "shared_by": r.shared_by,
+                "at": r.at,
+                "text": r.text,
+            },
+            "share": share,
+        })
+    }
+
     /// `listed`, the account's workers, each with the models it shares now,
     /// `[{provider, id, kind}]`, as its relay socket offered them.
     fn with_shared(&self, mut listed: Value) -> Value {
@@ -608,6 +766,14 @@ impl Server<'_> {
             accounts: &accounts,
         };
         tasks.handle(&asker, method, params)
+    }
+}
+
+/// An audience's `visibility` and optional `owner`, as JSON responses report it.
+fn audience_fields(audience: &ensemble_knowledge::Audience) -> (&'static str, Option<&str>) {
+    match audience {
+        ensemble_knowledge::Audience::Hub => ("hub", None),
+        ensemble_knowledge::Audience::Only(person) => ("private", Some(person.as_str())),
     }
 }
 

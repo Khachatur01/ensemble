@@ -1298,7 +1298,7 @@ first admin is made on the hub's computer with the CLI. (Decided 2026-11-11.)
 |---|---|
 | MCP clients (Claude Code, OpenCode, Antigravity, Codex, claude.ai, …) | Their own login and model. The hub's MCP over HTTP, with a token as the API key: `share`, `recall`, tasks. Nothing of Ensemble installed. |
 | REST API | Apps, scripts, the web UI and later a mobile app: what MCP offers, and administration. |
-| Web UI | `ensemble-ui`, optional and apart from the hub, a client of its REST API: tasks, worker machines, recall and share, the account, and for an admin the users and the settings. (Built; the review queue later.) |
+| Web UI | `ensemble-ui`, optional and apart from the hub, a client of its REST API: sign-up, tasks, worker machines, vault browsing with an interactive knowledge graph, recall and share, the review queue, the account, and for an admin the users and the settings. (Built.) |
 | Mobile app | A client of the REST API, apart from the hub. (Not built.) |
 | Obsidian over Git, or any other tool | Direct read of the vault, on the hub's computer or from the repository it is pushed to; a correction is shared like any knowledge. (Built.) |
 | Task tracker | Assign an issue to a person and add the signal. (Built for markdown issues; Jira, GitLab and Anning later.) |
@@ -1701,8 +1701,11 @@ crate holds it today.
     be (a role, an agent connected now, a project, a model a backend
     serves), ask only for what the choices so far need, check what they
     can before asking the hub, and ask before they remove, revoke or
-    cancel anything. Not yet: sign-up, browsing the vault's notes, the
-    review queue.)
+    cancel anything; sign-up (`/register`), vault browsing with an interactive
+    force-directed knowledge graph and note pages with clickable `[[wikilinks]]`,
+    1-hop local graphs and backlinks (`knowledge.notes`, `knowledge.note`), and
+    the review queue (`knowledge.reviews`, `knowledge.review`,
+    `knowledge.review-dismiss`).)
 31. Models and harnesses in place of teams, as "Models and harnesses"
     describes. (Done: worker machines that work for the hub removed, so a worker machine
     takes its own account's tasks alone; the ANN pool of the worker machine and

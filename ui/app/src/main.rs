@@ -5,6 +5,8 @@
 
 mod api;
 mod form;
+mod graph;
+mod knowledge;
 mod lookup;
 mod pages;
 mod settings;
@@ -12,6 +14,7 @@ mod worker;
 
 use dioxus::prelude::*;
 use form::Catalog;
+use knowledge::{Knowledge, NotePage};
 use pages::*;
 use serde_json::Value;
 use settings::*;
@@ -27,6 +30,8 @@ fn main() {
 pub enum Route {
     #[route("/login")]
     Login {},
+    #[route("/register")]
+    Register {},
     #[layout(Shell)]
         #[route("/")]
         Home {},
@@ -38,6 +43,8 @@ pub enum Route {
         TaskPage { project: String, id: String },
         #[route("/knowledge")]
         Knowledge {},
+        #[route("/knowledge/notes/:slug")]
+        NotePage { slug: String },
         #[route("/workers")]
         Workers {},
         #[route("/workers/:name")]

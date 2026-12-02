@@ -35,7 +35,7 @@ pub mod secrets;
 pub mod vault;
 
 pub use pipeline::{PIPELINE_VERSION, Step};
-pub use vault::{Audience, Note, Processed, Pushed, Share, Vault, Visibility};
+pub use vault::{Audience, Note, Processed, Pushed, Review, Share, Vault, Visibility, links_in};
 
 /// How often the distiller looks for new shares.
 const POLL: Duration = Duration::from_secs(5);
@@ -391,6 +391,58 @@ impl Memory {
 
     pub fn vault(&self) -> Vault {
         Vault::new(&self.knowledge().vault)
+    }
+
+    /// Every note in the vault `user` may see, by slug.
+    pub fn notes_as(&self, user: &str) -> Vec<Note> {
+        self.vault()
+            .notes()
+            .into_iter()
+            .filter(|n| n.audience.sees(user))
+            .collect()
+    }
+
+    /// The note `slug`, if it exists and `user` may see it.
+    pub fn note_as(&self, user: &str, slug: &str) -> Option<Note> {
+        self.vault().note(slug).filter(|n| n.audience.sees(user))
+    }
+
+    /// Every review item waiting in `review/` that `user` may see, newest first.
+    pub fn reviews_as(&self, user: &str) -> Vec<Review> {
+        self.vault()
+            .reviews()
+            .into_iter()
+            .filter(|r| r.audience.sees(user))
+            .collect()
+    }
+
+    /// One review item and its original share, if `user` may see it.
+    pub fn review_as(&self, user: &str, share_id: &str) -> Option<(Review, Option<Share>)> {
+        let vault = self.vault();
+        let review = vault.review(share_id).filter(|r| r.audience.sees(user))?;
+        let share = vault
+            .share(share_id)
+            .filter(|s| Audience::of(s).sees(user));
+        Some((review, share))
+    }
+
+    /// Dismiss `review/<share_id>.md` if `user` may see it, committing the
+    /// removal while holding the vault's lock and pushing if a remote is set.
+    pub fn dismiss_review_as(&self, user: &str, share_id: &str) -> Result<bool, String> {
+        let vault = self.vault();
+        let _lock = self.lock()?;
+        let Some(review) = vault.review(share_id) else {
+            return Ok(false);
+        };
+        if !review.audience.sees(user) {
+            return Ok(false);
+        }
+        let removed = vault.remove_review(share_id)?;
+        if removed {
+            vault.commit(&format!("dismiss review {share_id}"))?;
+            let _ = self.push();
+        }
+        Ok(removed)
     }
 
     pub fn knowledge(&self) -> Arc<Knowledge> {
@@ -863,5 +915,51 @@ mod tests {
             .unwrap();
         assert!(said.starts_with("No note"), "{said}");
         assert!(m.call(RECALL, &json!({})).unwrap().is_err());
+    }
+
+    #[test]
+    fn browsing_notes_and_dismissing_reviews_respects_visibility() {
+        let tmp = TempDir::new();
+        let m = memory(&tmp);
+        let vault = m.vault();
+        let mut priv_note = note("ana-secret", "Ana secret", "Only for Ana.");
+        priv_note.audience = Audience::Only("Ana".into());
+        vault.write_note(&priv_note).unwrap();
+        vault
+            .write_note(&note("team-guide", "Team guide", "For everyone."))
+            .unwrap();
+
+        assert_eq!(m.notes_as("Ana").len(), 2);
+        assert_eq!(m.notes_as("Rex").len(), 1);
+        assert!(m.note_as("Ana", "ana-secret").is_some());
+        assert!(m.note_as("Rex", "ana-secret").is_none());
+        assert!(m.note_as("Rex", "team-guide").is_some());
+
+        let s_priv = vault
+            .add_share("Ana", None, None, Visibility::Private, "Priv share", "p")
+            .unwrap();
+        let s_hub = vault
+            .add_share("Ana", None, None, Visibility::Hub, "Hub share", "h")
+            .unwrap();
+        vault.write_review(&s_priv, "ambiguous", "reason").unwrap();
+        vault.write_review(&s_hub, "unreadable", "reason").unwrap();
+        vault.commit("seed").unwrap();
+
+        assert_eq!(m.reviews_as("Ana").len(), 2);
+        assert_eq!(m.reviews_as("Rex").len(), 1);
+        assert!(m.review_as("Rex", &s_priv.id).is_none());
+        let (rev, share) = m.review_as("Ana", &s_priv.id).unwrap();
+        assert_eq!(rev.share_id, s_priv.id);
+        assert_eq!(share.unwrap().text, "p");
+
+        // Rex cannot dismiss Ana's private review item.
+        assert!(!m.dismiss_review_as("Rex", &s_priv.id).unwrap());
+        assert!(m.review_as("Ana", &s_priv.id).is_some());
+
+        // Ana can dismiss her own private review item, and Rex can dismiss a hub one.
+        assert!(m.dismiss_review_as("Ana", &s_priv.id).unwrap());
+        assert!(m.review_as("Ana", &s_priv.id).is_none());
+        assert!(m.dismiss_review_as("Rex", &s_hub.id).unwrap());
+        assert!(m.reviews_as("Ana").is_empty());
     }
 }

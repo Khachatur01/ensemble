@@ -453,7 +453,9 @@ each as the worker machines' link and MCP do, the permission it needs checked:
 version, pause state and what each runs tasks on (`tasks`), `worker.operations`
 and `worker.operate` (a session of the worker's own account: list and run the
 worker's own `Access::Owner` operations over its link; the hub keeps no record
-of them), `knowledge.share` (`share`) and `knowledge.find` (`recall`).
+of them), `knowledge.share` (`share`), `knowledge.find`, `knowledge.notes`,
+`knowledge.note`, `knowledge.reviews`, `knowledge.review` (`recall`) and
+`knowledge.review-dismiss` (`share`).
 
 Errors are `{"error": "..."}` with 400, 401, 403, 404, 405, 409 or 429.
 
@@ -470,7 +472,8 @@ $ ensemble-ui --hub http://127.0.0.1:7700 [--http-host 127.0.0.1] [--http-port 7
 ```
 
 Open its address in a browser and sign in with your name and password on the
-hub. It shows what your account may do:
+hub (or follow **Sign up** to request an account when sign-ups are open). It
+shows what your account may do:
 
 - **Tasks**, by project: each task with its state and the question it asks,
   made, answered, given a gate, given to someone else, its gate confirmed
@@ -482,8 +485,13 @@ hub. It shows what your account may do:
   settings, pause state, harnesses, providers, models and history over its
   link (the hub keeps none of it, and subscription logins for Claude Code
   and Codex stay in the computer's terminal).
-- **Knowledge**: recall the notes about a topic, and share what is worth
-  keeping, for you alone or for the hub.
+- **Knowledge**: browse the notes you may see by kind, visibility or search;
+  explore them as an interactive force-directed knowledge graph (filter by
+  kind or visibility, hide orphans, hover to highlight neighbours, drag nodes,
+  pan and zoom, and open any note to read its body with clickable
+  `[[wikilinks]]`, its 1-hop local graph and its backlinks); recall the notes
+  about a topic and share what is worth keeping, for you alone or for the hub;
+  and inspect, re-share or dismiss items waiting in the review queue.
 - **Account**: your access tokens and join codes, each shown once, your
   password and your name in the tracker.
 - For an admin, **Users**: the accounts, sign-ups waiting to be let in, and
@@ -1849,9 +1857,8 @@ scripts stand in for the CLIs.
   unasked: no progress, and no word when a task ends, until your agent calls
   `tasks` or `task`.
 - **A hub server shares knowledge, keeps tasks and connects worker machines.** A chat
-  API and single sign-on are not built. People sign up through the REST API
-  and wait for an admin; the web UI has no sign-up page yet, and does not
-  browse the vault's notes, only recalls them. There is no password reset by
+  API and single sign-on are not built. People sign up through the web UI or
+  the REST API and wait for an admin. There is no password reset by
   mail, and no second factor. The API sends no CORS headers: the web UI
   reaches it through `ensemble-ui`, on the UI's own origin. Integrations with
   chats and mail are not built either.

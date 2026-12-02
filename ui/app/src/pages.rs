@@ -119,9 +119,119 @@ pub fn Login() -> Element {
                 }
             }
             p { class: "muted",
-                "No password yet? An admin sets one with "
+                "Need an account? "
+                Link { to: Route::Register {}, "Sign up" }
+                ". No password yet? An admin sets one with "
                 code { "ensemble-hub user password <name>" }
                 "."
+            }
+        }
+    }
+}
+
+#[component]
+pub fn Register() -> Element {
+    let mut name = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut again = use_signal(String::new);
+    let mut failure = use_signal(|| None::<Failure>);
+    let mut registered = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+    let submit = move |e: FormEvent| {
+        e.prevent_default();
+        let account = name.read().trim().to_string();
+        let pw = password.read().clone();
+        if account.is_empty() || pw.is_empty() {
+            failure.set(Some(Failure {
+                status: 400,
+                message: "Type a name and a password.".into(),
+                field: None,
+            }));
+            return;
+        }
+        if pw != *again.read() {
+            failure.set(Some(Failure {
+                status: 400,
+                message: "The two passwords typed differ.".into(),
+                field: None,
+            }));
+            return;
+        }
+        spawn(async move {
+            busy.set(true);
+            failure.set(None);
+            match api::register(&account, &pw).await {
+                Ok(_) => {
+                    registered.set(Some(account));
+                    password.set(String::new());
+                    again.set(String::new());
+                }
+                Err(e) => failure.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    rsx! {
+        main { class: "login",
+            h1 { "Sign up" }
+            if let Some(account) = registered.read().as_ref() {
+                div { class: "notice",
+                    p {
+                        strong { "{account}" }
+                        " is registered and waiting for an admin's approval."
+                    }
+                    p {
+                        "Once approved, "
+                        Link { to: Route::Login {}, "sign in here" }
+                        "."
+                    }
+                }
+            } else {
+                p { class: "muted",
+                    "New accounts wait for an admin's approval before they can sign in."
+                }
+                form { class: "op", onsubmit: submit,
+                    label { class: "field",
+                        span { class: "name", "Name" }
+                        input {
+                            autocomplete: "username",
+                            autofocus: true,
+                            value: "{name}",
+                            oninput: move |e| name.set(e.value()),
+                        }
+                    }
+                    label { class: "field",
+                        span { class: "name", "Password" }
+                        input {
+                            r#type: "password",
+                            autocomplete: "new-password",
+                            value: "{password}",
+                            oninput: move |e| password.set(e.value()),
+                        }
+                    }
+                    label { class: "field",
+                        span { class: "name", "Password again" }
+                        input {
+                            r#type: "password",
+                            autocomplete: "new-password",
+                            value: "{again}",
+                            oninput: move |e| again.set(e.value()),
+                        }
+                    }
+                    div { class: "actions",
+                        button { r#type: "submit", disabled: busy(),
+                            if busy() { "Signing up…" } else { "Sign up" }
+                        }
+                    }
+                    if let Some(f) = failure.read().as_ref() {
+                        p { class: "error", "{f}" }
+                    }
+                }
+                p { class: "muted",
+                    "Already have an account? "
+                    Link { to: Route::Login {}, "Sign in" }
+                    "."
+                }
             }
         }
     }
@@ -148,7 +258,7 @@ pub fn Home() -> Element {
             if me.can("recall") || me.can("share") {
                 Link { class: "card", to: Route::Knowledge {},
                     h2 { "Knowledge" }
-                    p { "Recall notes about a topic, or share what is worth keeping." }
+                    p { "Browse notes and their graph, recall a topic, share what is worth keeping, or clear the review queue." }
                 }
             }
             Link { class: "card", to: Route::Account {},
@@ -707,48 +817,6 @@ pub fn Workers() -> Element {
                                 pre { class: "text", "{hm}" }
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn Knowledge() -> Element {
-    let me = me();
-    let mut found = use_signal(|| None::<Value>);
-    rsx! {
-        h1 { "Knowledge" }
-        div { class: "columns",
-            if me.can("recall") {
-                section { class: "panel",
-                    h2 { "Recall" }
-                    OpForm {
-                        op: "knowledge.find",
-                        labels: vec![label("query", "topic")],
-                        submit: "Recall",
-                        quiet: true,
-                        on_done: move |out: Value| found.set(Some(out)),
-                    }
-                    if let Some(out) = found.read().as_ref() {
-                        if text(out, "text").trim().is_empty() {
-                            p { class: "muted", "No notes about it." }
-                        } else {
-                            pre { class: "text", "{text(out, \"text\")}" }
-                        }
-                    }
-                }
-            }
-            if me.can("share") {
-                section { class: "panel",
-                    h2 { "Share" }
-                    OpForm {
-                        op: "knowledge.share",
-                        picks: vec![Pick::named("visibility", &[("private", "Only you"), ("hub", "Everyone on the hub")])],
-                        values: vec![value("visibility", "private")],
-                        submit: "Share",
-                        clear: true,
                     }
                 }
             }

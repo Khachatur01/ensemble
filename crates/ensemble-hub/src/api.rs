@@ -990,4 +990,227 @@ mod tests {
         let (status, _) = call(&hub.url, "POST", "/api/v1/register", None, Some(big));
         assert_eq!(status, 400);
     }
+
+    #[test]
+    fn vault_browsing_graph_links_and_review_queue_enforce_visibility_and_permissions() {
+        let hub = start();
+        let vault = hub.server.memory.vault();
+        let mk_note = |slug: &str,
+                       kind: &str,
+                       title: &str,
+                       audience: ensemble_knowledge::Audience,
+                       body: &str,
+                       related: Vec<&str>| ensemble_knowledge::Note {
+            slug: slug.into(),
+            kind: kind.into(),
+            title: title.into(),
+            tags: vec!["ops".into()],
+            audience,
+            sources: vec!["s1".into()],
+            shared_by: vec!["ana".into()],
+            pipeline: 1,
+            updated: "2026-11-12T00:00:00Z".into(),
+            body: body.into(),
+            related: related.into_iter().map(String::from).collect(),
+        };
+        vault
+            .write_note(&mk_note(
+                "runbook",
+                "how-to",
+                "Runbook",
+                ensemble_knowledge::Audience::Hub,
+                "See [[deploy-day]] and [[ana-private]].",
+                vec![],
+            ))
+            .unwrap();
+        vault
+            .write_note(&mk_note(
+                "ana-private",
+                "preference",
+                "Ana private",
+                ensemble_knowledge::Audience::Only("ana".into()),
+                "References [[deploy-day]].",
+                vec!["runbook"],
+            ))
+            .unwrap();
+        let s_priv = vault
+            .add_share(
+                "ana",
+                None,
+                None,
+                ensemble_knowledge::Visibility::Private,
+                "Ana rough note",
+                "Needs cleanup",
+            )
+            .unwrap();
+        let s_hub = vault
+            .add_share(
+                "ana",
+                None,
+                None,
+                ensemble_knowledge::Visibility::Hub,
+                "Team rough note",
+                "Ambiguous merge",
+            )
+            .unwrap();
+        vault.write_review(&s_priv, "ambiguous", "private reason").unwrap();
+        vault.write_review(&s_hub, "unreadable", "hub reason").unwrap();
+        vault.commit("seed vault").unwrap();
+
+        let op = |token: &str, name: &str, input: Value| {
+            call(
+                &hub.url,
+                "POST",
+                &format!("/api/v1/ops/{name}"),
+                Some(token),
+                Some(input),
+            )
+        };
+
+        // Ana sees hub notes + her private note, including links to ana-private.
+        let (status, ana_notes) = op(&hub.ana, "knowledge.notes", json!({}));
+        assert_eq!(status, 200, "{ana_notes}");
+        let ana_slugs: Vec<&str> = ana_notes["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["slug"].as_str().unwrap())
+            .collect();
+        assert!(ana_slugs.contains(&"deploy-day"));
+        assert!(ana_slugs.contains(&"runbook"));
+        assert!(ana_slugs.contains(&"ana-private"));
+        let ana_runbook = ana_notes["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["slug"] == "runbook")
+            .unwrap();
+        assert_eq!(ana_runbook["links"], json!(["deploy-day", "ana-private"]));
+
+        // Rex (reader) only sees hub notes; links to ana-private are stripped.
+        let (status, rex_notes) = op(&hub.rex, "knowledge.notes", json!({}));
+        assert_eq!(status, 200, "{rex_notes}");
+        let rex_slugs: Vec<&str> = rex_notes["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["slug"].as_str().unwrap())
+            .collect();
+        assert!(!rex_slugs.contains(&"ana-private"), "{rex_slugs:?}");
+        let rex_runbook = rex_notes["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["slug"] == "runbook")
+            .unwrap();
+        assert_eq!(rex_runbook["links"], json!(["deploy-day"]));
+
+        // Backlinks on deploy-day include ana-private for ana, but not for rex.
+        let (status, ana_deploy) = op(&hub.ana, "knowledge.note", json!({"slug": "deploy-day"}));
+        assert_eq!(status, 200, "{ana_deploy}");
+        let ana_back: Vec<&str> = ana_deploy["backlinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["slug"].as_str().unwrap())
+            .collect();
+        assert!(ana_back.contains(&"runbook") && ana_back.contains(&"ana-private"));
+
+        let (status, rex_deploy) = op(&hub.rex, "knowledge.note", json!({"slug": "deploy-day"}));
+        assert_eq!(status, 200, "{rex_deploy}");
+        let rex_back: Vec<&str> = rex_deploy["backlinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(rex_back, vec!["runbook"]);
+
+        // Private note returns 404 to another user and to missing slugs.
+        assert_eq!(
+            op(&hub.rex, "knowledge.note", json!({"slug": "ana-private"})).0,
+            404
+        );
+        assert_eq!(
+            op(&hub.ana, "knowledge.note", json!({"slug": "no-such-note"})).0,
+            404
+        );
+
+        // Review queue visibility and dismissal permissions.
+        let (status, ana_revs) = op(&hub.ana, "knowledge.reviews", json!({}));
+        assert_eq!(status, 200, "{ana_revs}");
+        assert_eq!(ana_revs["reviews"].as_array().unwrap().len(), 2);
+
+        let (status, rex_revs) = op(&hub.rex, "knowledge.reviews", json!({}));
+        assert_eq!(status, 200, "{rex_revs}");
+        assert_eq!(rex_revs["reviews"].as_array().unwrap().len(), 1);
+        assert_eq!(rex_revs["reviews"][0]["share_id"], s_hub.id);
+
+        assert_eq!(
+            op(&hub.rex, "knowledge.review", json!({"share_id": s_priv.id})).0,
+            404
+        );
+        let (status, rev_detail) = op(&hub.ana, "knowledge.review", json!({"share_id": s_priv.id}));
+        assert_eq!(status, 200, "{rev_detail}");
+        assert_eq!(rev_detail["share"]["text"], "Needs cleanup");
+
+        // Reader lacks `share`, so cannot dismiss even a hub review item.
+        assert_eq!(
+            op(
+                &hub.rex,
+                "knowledge.review-dismiss",
+                json!({"share_id": s_hub.id})
+            )
+            .0,
+            403
+        );
+        // Another member with `share` cannot dismiss Ana's private review item (404),
+        // but can dismiss a hub review item.
+        let (_, root_session) = login(&hub.url, "root", PASSWORD);
+        let root_tok = root_session["token"].as_str().unwrap().to_string();
+        let (status, _) = call(
+            &hub.url,
+            "POST",
+            "/api/v1/users",
+            Some(&root_tok),
+            Some(json!({"name": "bob", "role": "member", "password": PASSWORD})),
+        );
+        assert_eq!(status, 201);
+        let (_, bob_session) = login(&hub.url, "bob", PASSWORD);
+        let bob = bob_session["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            op(
+                &bob,
+                "knowledge.review-dismiss",
+                json!({"share_id": s_priv.id})
+            )
+            .0,
+            404
+        );
+        let (status, bob_dismissed) = op(
+            &bob,
+            "knowledge.review-dismiss",
+            json!({"share_id": s_hub.id}),
+        );
+        assert_eq!(status, 200, "{bob_dismissed}");
+        assert_eq!(bob_dismissed["dismissed"], true);
+
+        // Ana dismisses her private review item; second attempt is 404.
+        let (status, dismissed) = op(
+            &hub.ana,
+            "knowledge.review-dismiss",
+            json!({"share_id": s_priv.id}),
+        );
+        assert_eq!(status, 200, "{dismissed}");
+        assert_eq!(dismissed["dismissed"], true);
+        assert_eq!(
+            op(
+                &hub.ana,
+                "knowledge.review-dismiss",
+                json!({"share_id": s_priv.id})
+            )
+            .0,
+            404
+        );
+    }
 }

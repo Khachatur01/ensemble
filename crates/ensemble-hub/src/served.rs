@@ -17,8 +17,9 @@
 
 use crate::accounts::HubContext;
 use ensemble_link::protocol::{
-    RECALL, SHARE, TASK, TASK_ANSWER, TASK_CANCEL, TASK_CHOOSE, TASK_CONFIRM_GATE, TASK_CREATE,
-    TASK_GATE, TASK_PROJECTS, TASK_REASSIGN, TASKS, WORKERS,
+    NOTE, NOTES, RECALL, REVIEW, REVIEW_DISMISS, REVIEWS, SHARE, TASK, TASK_ANSWER, TASK_CANCEL,
+    TASK_CHOOSE, TASK_CONFIRM_GATE, TASK_CREATE, TASK_GATE, TASK_PROJECTS, TASK_REASSIGN, TASKS,
+    WORKERS,
 };
 use ensemble_ops::{Access, Caller, Error, Field, Kind, Operation, Spec, operation};
 use serde::Deserialize;
@@ -117,6 +118,9 @@ const SHARE_FIELDS: &[Field] = &[
     ),
 ];
 const FIND: &[Field] = &[Field::text("query", "The topic to recall notes about.").required()];
+const NOTE_SLUG: &[Field] = &[Field::text("slug", "The note's slug, without `.md`.").required()];
+const REVIEW_ID: &[Field] =
+    &[Field::text("share_id", "The share id of the review item.").required()];
 const WORKER_NAME: Field = Field::text(
     "worker",
     "The connected worker of yours to reach, such as laptop or ana/laptop.",
@@ -238,6 +242,16 @@ struct Share {
 #[derive(Deserialize)]
 struct Find {
     query: String,
+}
+
+#[derive(Deserialize)]
+struct NoteSlug {
+    slug: String,
+}
+
+#[derive(Deserialize)]
+struct ReviewId {
+    share_id: String,
 }
 
 #[derive(Deserialize)]
@@ -496,6 +510,75 @@ pub(crate) fn operations() -> Vec<Operation<HubContext>> {
             },
             |c: &HubContext, caller: &Caller, input: Find| {
                 c.ask(caller, RECALL, json!({ "query": input.query }))
+            },
+        ),
+        operation(
+            Spec {
+                name: "knowledge.notes",
+                summary: "Every note in the vault you may see, with its links and counts by kind.",
+                access: SIGNED,
+                input: &[],
+            },
+            |c: &HubContext, caller: &Caller, _: Nothing| c.ask(caller, NOTES, json!({})),
+        ),
+        operation(
+            Spec {
+                name: "knowledge.note",
+                summary: "One note from the vault you may see, with its body, links and backlinks.",
+                access: SIGNED,
+                input: NOTE_SLUG,
+            },
+            |c: &HubContext, caller: &Caller, input: NoteSlug| {
+                let shown = c.ask(caller, NOTE, json!({ "slug": input.slug }))?;
+                if shown["note"].is_null() {
+                    return Err(Error::not_found(format!("no note '{}'", input.slug)));
+                }
+                Ok(shown)
+            },
+        ),
+        operation(
+            Spec {
+                name: "knowledge.reviews",
+                summary: "The items waiting in the vault's review queue that you may see.",
+                access: SIGNED,
+                input: &[],
+            },
+            |c: &HubContext, caller: &Caller, _: Nothing| c.ask(caller, REVIEWS, json!({})),
+        ),
+        operation(
+            Spec {
+                name: "knowledge.review",
+                summary: "One review item you may see, with why it was set aside and its original share.",
+                access: SIGNED,
+                input: REVIEW_ID,
+            },
+            |c: &HubContext, caller: &Caller, input: ReviewId| {
+                let shown = c.ask(caller, REVIEW, json!({ "share_id": input.share_id }))?;
+                if shown["review"].is_null() {
+                    return Err(Error::not_found(format!(
+                        "no review item '{}'",
+                        input.share_id
+                    )));
+                }
+                Ok(shown)
+            },
+        ),
+        operation(
+            Spec {
+                name: "knowledge.review-dismiss",
+                summary: "Dismiss a review item you may see from `review/`, leaving the original share untouched.",
+                access: SIGNED,
+                input: REVIEW_ID,
+            },
+            |c: &HubContext, caller: &Caller, input: ReviewId| {
+                let out = c.ask(caller, REVIEW_DISMISS, json!({ "share_id": input.share_id }))?;
+                if out["dismissed"] != true {
+                    return Err(Error::not_found(format!(
+                        "no review item '{}'",
+                        input.share_id
+                    )));
+                }
+                Ok(out)
             },
         ),
     ]

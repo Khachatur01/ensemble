@@ -120,6 +120,12 @@ pub async fn sign_in(name: &str, password: &str) -> Result<Value, Failure> {
     call("POST", "/api/v1/session", Some(&body)).await
 }
 
+/// Sign up for a pending account on a hub open to approval.
+pub async fn register(name: &str, password: &str) -> Result<Value, Failure> {
+    let body = json!({ "name": name, "password": password });
+    call("POST", "/api/v1/register", Some(&body)).await
+}
+
 /// End the session, and have the hub clear its cookie.
 pub async fn sign_out() -> Result<Value, Failure> {
     call("DELETE", "/api/v1/session", None).await
