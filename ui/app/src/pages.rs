@@ -375,6 +375,150 @@ pub fn Projects() -> Element {
             clear: true,
             on_done: move |_| projects.restart(),
         }
+        details {
+            summary { "What the task picker has learned from your choices" }
+            PickerLearningPanel {}
+        }
+    }
+}
+
+/// Summary and recent history of what the task picker has learned for the
+/// signed-in account, with controls to forget individual entries or clear all.
+#[component]
+pub fn PickerLearningPanel() -> Element {
+    let mut learned = use_op("tasks.picker.learning");
+    let mut err = use_signal(|| None::<Failure>);
+    let mut confirming_clear = use_signal(|| false);
+    rsx! {
+        section { class: "panel",
+            div { class: "head",
+                h3 { "Learned from your choices" }
+                button { class: "small plain", onclick: move |_| learned.restart(), "Refresh" }
+            }
+            p { class: "muted",
+                "Manual choices when the decision model is unsure, together with finished task outcomes, are fed back into your future task picker prompts (including model-alone vs harness preferences). Kept strictly per account."
+            }
+            if let Some(e) = err.read().as_ref() {
+                p { class: "error", "{e}" }
+            }
+            {loaded(&learned.read(), |out| {
+                let total = out["total"].as_u64().unwrap_or(0);
+                let person = out["person_choices"].as_u64().unwrap_or(0);
+                let done = out["done"].as_u64().unwrap_or(0);
+                let failed = out["failed"].as_u64().unwrap_or(0);
+                let alone = out["alone_count"].as_u64().unwrap_or(0);
+                let harness = out["harness_count"].as_u64().unwrap_or(0);
+                let agreement = out["agreement_rate"]
+                    .as_f64()
+                    .map(|r| format!("{:.0}%", r * 100.0));
+                let track = out["track_record"].as_array().cloned().unwrap_or_default();
+                let recent = out["recent"].as_array().cloned().unwrap_or_default();
+                if total == 0 {
+                    return rsx! { p { class: "muted", "No choices or outcomes recorded yet." } };
+                }
+                rsx! {
+                    p { class: "muted small",
+                        "{total} recorded · {person} manual choice(s) · {done} done · {failed} failed · {alone} model-alone · {harness} harness"
+                        if let Some(rate) = agreement { " · picker agreement: {rate}" }
+                    }
+                    if !track.is_empty() {
+                        h4 { "Track record by assignment" }
+                        table {
+                            thead { tr { th { "Harness" } th { "Model" } th { "Done" } th { "Failed" } th { "Chosen by you" } } }
+                            tbody {
+                                for row in track {
+                                    tr { key: "{text(&row, \"harness\")}/{text(&row, \"model\")}",
+                                        td {
+                                            if text(&row, "harness") == ALONE {
+                                                "model alone"
+                                            } else {
+                                                "{text(&row, \"harness\")}"
+                                            }
+                                        }
+                                        td { code { "{text(&row, \"model\")}" } }
+                                        td { "{row[\"done\"]}" }
+                                        td { "{row[\"failed\"]}" }
+                                        td { "{row[\"person_choices\"]}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !recent.is_empty() {
+                        h4 { "Recent examples" }
+                        table {
+                            thead { tr { th { "When" } th { "Task" } th { "Assignment" } th { "Source" } th { "Outcome" } th {} } }
+                            tbody {
+                                for ex in recent {
+                                    {
+                                        let id = ex["id"].as_i64().unwrap_or(0);
+                                        let h = text(&ex, "harness");
+                                        let m = text(&ex, "model");
+                                        let shown_a = if h == ALONE {
+                                            format!("{m} (alone)")
+                                        } else {
+                                            format!("{h} / {m}")
+                                        };
+                                        rsx! {
+                                            tr { key: "{id}",
+                                                td { class: "muted small", "{when(&text(&ex, \"at\"))}" }
+                                                td {
+                                                    strong { "{text(&ex, \"title\")}" }
+                                                    span { class: "muted small", " ({text(&ex, \"project\")})" }
+                                                }
+                                                td { code { "{shown_a}" } }
+                                                td { class: "muted small", "{text(&ex, \"source\")}" }
+                                                td { span { class: "state {text(&ex, \"outcome\")}", "{text(&ex, \"outcome\")}" } }
+                                                td { class: "end",
+                                                    button {
+                                                        class: "link danger",
+                                                        onclick: move |_| {
+                                                            spawn(async move {
+                                                                err.set(None);
+                                                                match api::op("tasks.picker.forget", json!({ "id": id })).await {
+                                                                    Ok(_) => learned.restart(),
+                                                                    Err(e) => err.set(Some(e)),
+                                                                }
+                                                            });
+                                                        },
+                                                        "Forget"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "actions",
+                        if confirming_clear() {
+                            span { class: "muted", "Forget all {total} learned examples? " }
+                            button {
+                                class: "danger",
+                                onclick: move |_| {
+                                    spawn(async move {
+                                        err.set(None);
+                                        match api::op("tasks.picker.forget", json!({ "all": true })).await {
+                                            Ok(_) => {
+                                                confirming_clear.set(false);
+                                                learned.restart();
+                                            }
+                                            Err(e) => err.set(Some(e)),
+                                        }
+                                    });
+                                },
+                                "Yes, clear all"
+                            }
+                            " "
+                            button { class: "plain", onclick: move |_| confirming_clear.set(false), "Cancel" }
+                        } else {
+                            button { class: "plain danger", onclick: move |_| confirming_clear.set(true), "Clear learned examples" }
+                        }
+                    }
+                }
+            })}
+        }
     }
 }
 
@@ -554,6 +698,7 @@ pub fn TaskPage(project: String, id: String) -> Element {
                 if choosing {
                     section { class: "panel notice",
                         p { {pick_said(shown).unwrap_or_default()} }
+                        p { class: "muted small", "Your choice is saved so the task picker learns from it." }
                         table {
                             thead { tr { th { "Worker" } th { "Harness" } th { "Model" } th { "Likely" } th {} } }
                             tbody {
@@ -611,6 +756,44 @@ pub fn TaskPage(project: String, id: String) -> Element {
                     }
                 }
                 pre { class: "text", "{text(ticket, \"text\")}" }
+                if shown["decision"].is_object() {
+                    details {
+                        summary {
+                            "Picker decision"
+                            if !text(&shown["decision"], "by").is_empty() {
+                                " ({text(&shown[\"decision\"], \"by\")})"
+                            }
+                            if shown["decision"]["picked_by_person"].is_object() {
+                                " · chosen by person"
+                            }
+                        }
+                        {
+                            let d = &shown["decision"];
+                            let ans = d["answers"].as_array().cloned().unwrap_or_default();
+                            rsx! {
+                                if !ans.is_empty() {
+                                    ul { class: "list",
+                                        for a in ans {
+                                            {
+                                                let prob = a["probability"]
+                                                    .as_f64()
+                                                    .map(|p| format!("{p:.2}"))
+                                                    .unwrap_or_default();
+                                                rsx! {
+                                                    li { key: "{text(&a, \"question\")}",
+                                                        strong { "{text(&a, \"question\")}" }
+                                                        ": {text(&a, \"answer\")} "
+                                                        span { class: "muted small", "({prob})" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if !over {
                     div { class: "columns",
                         section { class: "panel",

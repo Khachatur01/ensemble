@@ -458,7 +458,8 @@ of them), `knowledge.share` (`share`), `knowledge.find`, `knowledge.notes`,
 `knowledge.review-dismiss` (`share`), `people.list`, `people.show`,
 `me.identities`, `connector.available`, `connector.notices` (signed-in),
 `me.profile`, `me.link-code`, `me.identity.confirm`, `me.identity.remove`,
-`connector.notify` (session), and for admins `people.profile`,
+`connector.notify`, `tasks.picker.forget` (session), `tasks.picker.learning`
+(signed-in), and for admins `people.profile`,
 `people.identity.*`, `connector.list`, `connector.add`, `connector.set`,
 `connector.secret` and `connector.remove`.
 

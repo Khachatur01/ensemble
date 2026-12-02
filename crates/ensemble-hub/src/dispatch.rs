@@ -27,6 +27,7 @@
 //! chosen again without it.
 
 use crate::board::{DbBoard, boards};
+use crate::picker_learning::{LearningContext, LearningStore, MAX_PROMPT_EXAMPLES, TrackRecord};
 use ensemble_backends::decide::{self, Answer, Question};
 use ensemble_config::picker::{ASSIGNMENT, NO, YES};
 use ensemble_config::{
@@ -73,6 +74,16 @@ pub struct AssignmentNow {
 }
 
 impl AssignmentNow {
+    /// It, as the decision model reads it, optionally enriched with empirical
+    /// past outcomes for this user.
+    fn describe_with(&self, track: Option<&TrackRecord>) -> String {
+        let mut said = self.describe();
+        if let Some(t) = track {
+            said.push_str(&t.describe());
+        }
+        said
+    }
+
     /// It, as the decision model reads it.
     fn describe(&self) -> String {
         let w = &self.assignment;
@@ -344,7 +355,7 @@ impl Dispatcher {
                             None => Err(
                                 "there is no task picker: an admin chooses its decision models (`picker set`)".to_string(),
                             ),
-                            Some(p) => self.choose(p, task, project, &mine),
+                            Some(p) => self.choose(p, owner, task, project, &mine),
                         };
                         match chosen {
                             Ok(chosen) => {
@@ -450,6 +461,7 @@ impl Dispatcher {
     fn choose(
         &self,
         picking: &Picking,
+        owner: &str,
         task: &Task,
         project: &str,
         workers: &[&WorkerNow],
@@ -466,6 +478,9 @@ impl Dispatcher {
                 None => "no worker of its account that may take it is connected".to_string(),
             });
         }
+        let learning = LearningStore::new(&self.dir)
+            .context_for(owner, project, &task.ticket, MAX_PROMPT_EXAMPLES)
+            .unwrap_or_default();
         let mut failed = Vec::new();
         for m in &picking.setting.decision_models {
             let name = format!("{}:{}", m.provider, m.model);
@@ -481,6 +496,7 @@ impl Dispatcher {
                 project,
                 &options,
                 workers,
+                &learning,
             ) {
                 Ok(mut chosen) => {
                     chosen.decision.by = name;
@@ -508,15 +524,16 @@ fn may_start(task: &Task, all: &[Task]) -> bool {
         && waiting_for(&task.ticket, all).is_empty()
 }
 
-/// The task, as a decision model is told of it.
-fn state(task: &Task, project: &str) -> Value {
+/// The task, as a decision model is told of it, enriched with relevant past
+/// choices made by this task's owner.
+fn state(task: &Task, project: &str, learning: &LearningContext) -> Value {
     let t = &task.ticket;
     let attempts: Vec<Value> = task
         .attempts
         .iter()
         .map(|a| json!({ "assignment": a.assignment.name(), "outcome": a.outcome }))
         .collect();
-    json!({
+    let mut out = json!({
         "project": project,
         "title": t.title,
         "task": t.text,
@@ -524,7 +541,11 @@ fn state(task: &Task, project: &str) -> Value {
         "goal": t.goal,
         "constraints": t.constraints,
         "earlier_runs": attempts,
-    })
+    });
+    if !learning.past_choices.is_empty() {
+        out["past_choices"] = json!(learning.past_choices);
+    }
+    out
 }
 
 /// `q`, as it is asked.
@@ -639,10 +660,12 @@ fn ask(
     project: &str,
     options: &[&AssignmentNow],
     workers: &[&WorkerNow],
+    learning: &LearningContext,
 ) -> Result<Chosen, String> {
-    let mut state = state(task, project);
+    let mut state = state(task, project, learning);
     let mut answered = Vec::new();
     let mut unsure = Vec::new();
+    let mut alone_unsure = false;
     let mut effects: Vec<Effect> = Vec::new();
     if !picker.questions.is_empty() {
         let asked: BTreeMap<String, Question> = picker
@@ -658,6 +681,12 @@ fn ask(
                 .ok_or_else(|| format!("it did not answer {}", q.name))?;
             let a = read(q, a)?;
             if a.probability < q.min_confidence {
+                if q.answers
+                    .iter()
+                    .any(|ans| ans.effects.contains(&Effect::ModelAlone))
+                {
+                    alone_unsure = true;
+                }
                 unsure.push(format!(
                     "{} is {} at {:.2}, less than {}",
                     q.name, a.answer, a.probability, q.min_confidence
@@ -676,8 +705,11 @@ fn ask(
         );
     }
     // A model alone answers the task only when an answer says so, and then
-    // nothing else does.
-    let alone = effects.contains(&Effect::ModelAlone);
+    // nothing else does — unless no model-alone is connected on an ungated
+    // task, in which case harnesses remain eligible rather than stalling empty.
+    let wants_alone = effects.contains(&Effect::ModelAlone);
+    let has_alone = options.iter().any(|w| w.assignment.alone());
+    let alone = wants_alone && (task.ticket.gate.is_some() || has_alone);
     let mut fitting: Vec<&AssignmentNow> = options
         .iter()
         .copied()
@@ -692,20 +724,23 @@ fn ask(
         candidates,
         picked_by_person: None,
     };
-    let unranked = |alone: bool| -> Vec<Ranked> {
+    let unranked = |include_alone: bool, include_harness: bool| -> Vec<Ranked> {
         options
             .iter()
-            .filter(|w| w.assignment.alone() == alone)
+            .filter(|w| {
+                (w.assignment.alone() && include_alone)
+                    || (!w.assignment.alone() && include_harness)
+            })
             .map(|w| Ranked {
                 assignment: w.assignment.clone(),
                 probability: 0.0,
             })
             .collect()
     };
-    if alone && task.ticket.gate.is_some() {
+    if wants_alone && task.ticket.gate.is_some() {
         // Its gate runs in a worktree, which a model alone has not.
         return Ok(Chosen {
-            decision: decision(unranked(false), Vec::new()),
+            decision: decision(unranked(false, true), Vec::new()),
             pick: Pick::NeedsChoice {
                 why: "it only needs an answer, the decision model says, but it has a gate, which runs in a worktree: a model alone cannot work on it, so choose a harness, or take its gate away".into(),
             },
@@ -713,8 +748,11 @@ fn ask(
     }
     if fitting.is_empty() {
         let written: Vec<String> = effects.iter().map(Effect::written).collect();
+        // When nothing fits the strict filter, show every legal option (harnesses
+        // and, if ungated, models alone) so a person can override and teach the picker.
+        let legal_alone = task.ticket.gate.is_none();
         return Ok(Chosen {
-            decision: decision(unranked(alone), Vec::new()),
+            decision: decision(unranked(legal_alone, true), Vec::new()),
             pick: Pick::NeedsChoice {
                 why: format!(
                     "no assignment connected fits the answers ({})",
@@ -748,7 +786,12 @@ fn ask(
             criteria: fitting
                 .iter()
                 .zip(&names)
-                .map(|(w, n)| (n.clone(), w.describe()))
+                .map(|(w, n)| {
+                    let track = learning
+                        .track_records
+                        .get(&(w.assignment.harness.clone(), w.assignment.model.clone()));
+                    (n.clone(), w.describe_with(track))
+                })
                 .collect(),
         },
     )]);
@@ -785,6 +828,18 @@ fn ask(
         .map(|r| r.assignment.clone())
         .collect();
     let pick = if !unsure.is_empty() {
+        // When unsure whether a model alone or a harness fits, include both sides
+        // (for ungated tasks) so the person can pick either and teach the picker.
+        if alone_unsure && task.ticket.gate.is_none() {
+            for w in options {
+                if !ranked.iter().any(|r| r.assignment == w.assignment) {
+                    ranked.push(Ranked {
+                        assignment: w.assignment.clone(),
+                        probability: 0.0,
+                    });
+                }
+            }
+        }
         Pick::NeedsChoice {
             why: format!("the decision model is not sure: {}", unsure.join("; ")),
         }
@@ -1289,5 +1344,113 @@ mod tests {
         assert_eq!(hub.task(&open).pick, Pick::Decided);
         hub.board().set_gate(&open, Some(gate)).unwrap();
         assert_eq!(hub.task(&open).pick, Pick::Undecided { why: None });
+    }
+
+    #[test]
+    fn person_choices_and_outcomes_feed_into_future_decision_model_prompts() {
+        let hub = Hub::new();
+        hub.workers.lock().unwrap().push(worker("desk"));
+        let mut qs = template("basic").unwrap();
+        // A noul's taken probability is max(p, 1-p) >= 0.5; require 0.7 so 0.55 is unsure.
+        qs[0].min_confidence = 0.7;
+        hub.picker(0.6, qs);
+        // First task: answer_only is unsure -> NeedsChoice offers BOTH harnesses and model-alone.
+        hub.answer("answer_only", "yes", 0.55);
+        hub.answer("difficulty", "easy", 0.9);
+        hub.answer("tools", "no", 0.9);
+        hub.answer(ASSIGNMENT, "small", 0.8);
+        let first = hub
+            .board()
+            .add(&Ticket {
+                title: "Explain auth middleware".into(),
+                text: "Walk through JWT validation.".into(),
+                definition_of_done: "Clear explanation.".into(),
+                ..Ticket::default()
+            })
+            .unwrap();
+        hub.dispatcher.pass().unwrap();
+        let task = hub.task(&first);
+        assert!(matches!(task.pick, Pick::NeedsChoice { .. }));
+        let ranked = task.decision.unwrap().ranked;
+        assert!(
+            ranked.iter().any(|r| r.assignment.alone())
+                && ranked.iter().any(|r| !r.assignment.alone()),
+            "unsure answer_only offers both model-alone and harnesses: {ranked:?}"
+        );
+
+        // Person chooses model-alone; task is claimed and finishes Done.
+        let chosen = assignment("desk", ALONE, "local:small");
+        hub.board().choose(&first, &chosen).unwrap();
+        hub.dispatcher.pass().unwrap();
+        hub.board().take(&first, "desk", 60, true).unwrap();
+        hub.board()
+            .end(
+                &first,
+                "desk",
+                ensemble_tasks::board::End::Result {
+                    status: ensemble_tasks::tasks::Status::Done,
+                    harness: ALONE.into(),
+                    model: "local:small".into(),
+                    started: "2026-12-01T00:00:00Z".into(),
+                    extra: Vec::new(),
+                    text: "Explained.".into(),
+                },
+                None,
+            )
+            .unwrap();
+
+        // Second similar task: decision model sees `past_choices` AND track record!
+        hub.stub.requests.lock().unwrap().clear();
+        hub.answer("answer_only", "yes", 0.95);
+        hub.answer(ASSIGNMENT, "small", 0.95);
+        let _second = hub
+            .board()
+            .add(&Ticket {
+                title: "Explain token middleware".into(),
+                text: "Walk through refresh tokens.".into(),
+                definition_of_done: "Clear explanation.".into(),
+                ..Ticket::default()
+            })
+            .unwrap();
+        hub.dispatcher.pass().unwrap();
+        let requests = hub.stub.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "questions + assignment");
+        let q_req: Value = serde_json::from_str(&requests[0]).unwrap();
+        let past = q_req["state"]["past_choices"].as_array().unwrap();
+        assert_eq!(past.len(), 1);
+        assert_eq!(past[0]["title"], "Explain auth middleware");
+        assert_eq!(past[0]["alone"], true);
+        assert_eq!(past[0]["source"], "person_choice");
+        assert_eq!(past[0]["outcome"], "done");
+
+        let a_req: Value = serde_json::from_str(&requests[1]).unwrap();
+        let desc = a_req["questions"]["assignment"]["criteria"]["local:small alone on desk"]
+            .as_str()
+            .unwrap();
+        assert!(
+            desc.contains("Past record for this user: 1 done, 1 chosen by person."),
+            "{desc}"
+        );
+    }
+
+    #[test]
+    fn model_alone_falls_back_to_harnesses_when_no_alone_model_is_connected() {
+        let hub = Hub::new();
+        let mut desk = worker("desk");
+        desk.assignments.retain(|a| !a.assignment.alone());
+        hub.workers.lock().unwrap().push(desk);
+        hub.picker(0.6, template("basic").unwrap());
+        hub.answer("answer_only", "yes", 0.95);
+        hub.answer("difficulty", "easy", 0.95);
+        hub.answer("tools", "no", 0.95);
+        hub.answer(ASSIGNMENT, "sonnet", 0.95);
+        let id = hub.add();
+        hub.dispatcher.pass().unwrap();
+        assert_eq!(
+            hub.task(&id).pick,
+            Pick::Offered {
+                assignment: assignment("desk", "claude-code", "sonnet")
+            }
+        );
     }
 }

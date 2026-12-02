@@ -1768,7 +1768,12 @@ crate holds it today.
     retry chosen for again, and the rules on the worker machine gone; link protocol
     14; a task that only needs an answer run on a model alone of a worker machine's
     pool, `model_alone`, the worker machines telling the hub those models, link
-    protocol 15. Not yet: learning from what people chose.)
+    protocol 15; learning from what people chose and from task outcomes, kept
+    per account in `hub/tasks/database.db` (`picker_examples`), fed back into
+    `/v1/systemone` as `past_choices` and per-(harness, model) track records,
+    with fallback to harnesses when no model alone is connected and both sides
+    offered on unsure `model_alone` questions, plus `tasks.picker.learning` and
+    `tasks.picker.forget` and Web UI inspection/forget controls.)
 33. The vault portable: Ensemble makes the knowledge, it does not own it,
     so the vault explains itself and goes wherever its admin says.
     (Done: the vault's `README.md` and `index/<kind>.md`, written again
@@ -1830,7 +1835,8 @@ adapters like the web UI.
    worker machine, harness and model work on it, and asks the task's person when it
    is not sure (see "Models and harnesses", and "Harnesses and the task
    picker" in part one). Whether a task needs a harness at all, or a model
-   alone, is the task picker's to decide too (not built yet).
+   alone, is the task picker's to decide too (built via `model_alone` and
+   learned from each person's choices and task outcomes).
 6. Skills, folders of instructions a harness loads when the work calls for
    them, as the expertise a team's prompts once gave: where they live, and
    whether the vault's how-to notes become some. Left for later on

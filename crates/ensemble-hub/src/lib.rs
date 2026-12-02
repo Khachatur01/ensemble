@@ -46,6 +46,7 @@ mod link_tests;
 mod mcp;
 mod openapi;
 pub mod people;
+pub mod picker_learning;
 mod served;
 pub mod server;
 mod task_picker;

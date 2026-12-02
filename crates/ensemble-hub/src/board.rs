@@ -659,6 +659,7 @@ impl DbBoard {
         end: End,
         progress: Option<Progress>,
     ) -> Result<(), String> {
+        let mut learned_outcome: Option<(Ticket, String, String, Status, Option<Decision>)> = None;
         self.change(id, |r, _| {
             match &r.lease {
                 Some(l) if l.node == node && r.result.is_none() => {}
@@ -680,6 +681,15 @@ impl DbBoard {
                     extra,
                     text,
                 } => {
+                    if matches!(status, Status::Done | Status::Failed) {
+                        learned_outcome = Some((
+                            r.ticket.clone(),
+                            harness.clone(),
+                            model.clone(),
+                            status,
+                            r.decisions.last().cloned(),
+                        ));
+                    }
                     r.result = Some(outcome(
                         status,
                         Some((&harness, &model)),
@@ -718,7 +728,20 @@ impl DbBoard {
                 }
             }
             Ok(())
-        })
+        })?;
+        if let Some((ticket, harness, model, status, decision)) = learned_outcome {
+            let _ = crate::picker_learning::LearningStore::new(&self.dir).record_task_outcome(
+                &self.owner,
+                &self.project,
+                &ticket,
+                node,
+                &harness,
+                &model,
+                status,
+                decision.as_ref(),
+            );
+        }
+        Ok(())
     }
 
     /// Answer the question task `id` waits on. The answer to where its project
@@ -910,6 +933,7 @@ impl DbBoard {
     /// were not sure: kept with their decision, to learn from, and the task
     /// is offered to it once it is free.
     pub fn choose(&self, id: &str, assignment: &Assignment) -> Result<(), String> {
+        let mut recorded: Option<(Ticket, Decision)> = None;
         self.change(id, |r, _| {
             if !matches!(r.pick, Pick::NeedsChoice { .. }) {
                 return Err(format!(
@@ -926,9 +950,20 @@ impl DbBoard {
             };
             decision.picked_by_person = Some(assignment.clone());
             decision.candidates = vec![assignment.clone()];
+            recorded = Some((r.ticket.clone(), decision.clone()));
             r.pick = Pick::Decided;
             Ok(())
-        })
+        })?;
+        if let Some((ticket, decision)) = recorded {
+            let _ = crate::picker_learning::LearningStore::new(&self.dir).record_person_choice(
+                &self.owner,
+                &self.project,
+                &ticket,
+                assignment,
+                Some(&decision),
+            );
+        }
+        Ok(())
     }
 
     /// Cancel task `id`: at once when it has not started, by its worker when it

@@ -74,6 +74,8 @@ const SHOWN: &[&str] = &[
     "tasks.picker.question",
     "tasks.picker.remove-question",
     "tasks.picker.template",
+    "tasks.picker.learning",
+    "tasks.picker.forget",
     "connector.list",
     "connector.add",
     "connector.set",
@@ -1199,6 +1201,7 @@ fn Picker() -> Element {
                 }
             }
         }
+        crate::pages::PickerLearningPanel {}
     }
 }
 

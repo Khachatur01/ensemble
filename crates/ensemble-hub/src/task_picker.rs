@@ -89,6 +89,23 @@ const TEMPLATE: &[Field] = &[Field::new(
 )
 .required()
 .positional()];
+const LEARNING_FIELDS: &[Field] = &[Field::new(
+    "limit",
+    Kind::Number,
+    "Maximum recent learned examples to return (default 25).",
+)];
+const FORGET_FIELDS: &[Field] = &[
+    Field::new(
+        "id",
+        Kind::Number,
+        "ID of one learned example to remove.",
+    ),
+    Field::new(
+        "all",
+        Kind::Flag,
+        "Forget every learned example recorded for your account.",
+    ),
+];
 
 #[derive(Deserialize, Serialize)]
 struct Set {
@@ -120,6 +137,18 @@ struct Named {
 
 #[derive(Deserialize, Serialize)]
 struct Nothing {}
+
+#[derive(Deserialize)]
+struct LearningQuery {
+    limit: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ForgetInput {
+    id: Option<i64>,
+    #[serde(default)]
+    all: bool,
+}
 
 /// The task picker's operations.
 pub fn operations() -> Vec<Operation<HubContext>> {
@@ -206,6 +235,56 @@ pub fn operations() -> Vec<Operation<HubContext>> {
                     picker_of(&mut s.task_picker)?.questions = questions.clone();
                     Ok(())
                 })
+            },
+        ),
+        operation(
+            Spec {
+                name: "tasks.picker.learning",
+                summary: "What the task picker has learned from your past choices and task outcomes.",
+                access: Access::Signed,
+                input: LEARNING_FIELDS,
+            },
+            |c: &HubContext, caller: &Caller, input: LearningQuery| {
+                let Some(owner) = caller.account() else {
+                    return Err(Error::new(
+                        ensemble_ops::Code::Forbidden,
+                        "only a signed-in account may view its learned picker choices",
+                    ));
+                };
+                let limit = input.limit.unwrap_or(25) as usize;
+                let summary = crate::picker_learning::LearningStore::new(&c.dir().tasks())
+                    .summary_for(owner, limit)
+                    .map_err(Error::failed)?;
+                serde_json::to_value(summary).map_err(|e| Error::failed(e.to_string()))
+            },
+        ),
+        operation(
+            Spec {
+                name: "tasks.picker.forget",
+                summary: "Forget one learned picker example by id, or clear all learned examples for your account.",
+                access: Access::Session,
+                input: FORGET_FIELDS,
+            },
+            |c: &HubContext, caller: &Caller, input: ForgetInput| {
+                let Some(owner) = caller.account() else {
+                    return Err(Error::new(
+                        ensemble_ops::Code::Forbidden,
+                        "only a signed-in session may forget learned picker examples",
+                    ));
+                };
+                let store = crate::picker_learning::LearningStore::new(&c.dir().tasks());
+                if input.all {
+                    let removed = store.clear(owner).map_err(Error::failed)?;
+                    return Ok(json!({ "cleared": removed }));
+                }
+                let Some(id) = input.id else {
+                    return Err(Error::invalid("give `id` or `all`").on("id"));
+                };
+                let removed = store.forget(owner, id).map_err(Error::failed)?;
+                if !removed {
+                    return Err(Error::not_found(format!("no learned example {id}")));
+                }
+                Ok(json!({ "forgotten": id }))
             },
         ),
     ]
